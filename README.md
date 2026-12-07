@@ -28,10 +28,10 @@ widget that draws it and runs a program on a pseudo-terminal.
 
 ## Building
 
-The packages build with the Foundation SDK. `vt.gtk` and `vtdemo` expect
-[sit](https://github.com/singularityos-lab/sit), [libsingularity](https://github.com/singularityos-lab/libsingularity)
-and [foundation-linux](https://github.com/mirkobrombin/foundation-linux) checked out next to this
-repository.
+The packages build with the Foundation SDK. `vt.gtk` and `vtdemo` expect the `foundation`
+branches of [sit](https://github.com/singularityos-lab/sit) and
+[libsingularity](https://github.com/singularityos-lab/libsingularity) checked out next to this
+repository; `linux` comes from the Foundation registry.
 
 ```
 foundation check .
