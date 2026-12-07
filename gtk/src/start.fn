@@ -32,7 +32,13 @@ fn New(
         path = userShell()
         vector = path + "\0"
     }
-    var started = linux.NewProgram(path, vector)
+    const found = linux.FindProgram(path)
+    if text.IsEmpty(found) {
+        closeDescriptor(pair.Device)
+        closeDescriptor(pair.Control)
+        return .Err("cannot find " + path)
+    }
+    var started = linux.NewProgram(found, vector)
     started.Environment = if text.IsEmpty(environment) { childEnvironment(inherited()) } else { childEnvironment(text.Copy(environment)) }
     started.Directory = text.Copy(directory)
     started.Input = pair.Device
