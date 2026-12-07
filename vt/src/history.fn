@@ -1,0 +1,210 @@
+package vt
+
+struct history {
+    pool words
+    used u64
+    lines words
+    first u64
+    count u64
+    limit u64
+
+    fn Len(self) u64 {
+        self.count
+    }
+
+    fn Push(&self, source words, from u64, length u64, wrapped bool) void {
+        if self.limit == 0 return
+        if from + length > source.count {
+            panic("history push out of range")
+        }
+        var size = length
+        // SAFETY: from + length was checked against the source above.
+        unsafe {
+            const cells = source.address + usize.From(from)
+            while size > 0 && *(cells + usize.From(size - 1)) == 0 {
+                size -= 1
+            }
+            self.ensure(size + size / 4 + 4)
+            const start = self.used
+            var at u64 = 0
+            while at < size {
+                const first = *(cells + usize.From(at))
+                const style = first >> 32
+                var plain = (first & 16777215) < 128
+                var run u64 = 1
+                while at + run < size {
+                    const next = *(cells + usize.From(at + run))
+                    if (next >> 32) != style break
+                    if plain && (next & 16777215) >= 128 {
+                        if run >= 8 break
+                        plain = false
+                    }
+                    run += 1
+                }
+                self.writeRun(cells + usize.From(at), run, style, plain)
+                at += run
+            }
+            const slot = (self.first + self.count) % self.limit
+            if self.count == self.limit {
+                self.first = (self.first + 1) % self.limit
+            }
+            if self.count < self.limit {
+                self.count += 1
+            }
+            self.lines.Set(slot * 2, start)
+            self.lines.Set(slot * 2 + 1, ((self.used - start) << 17) | (size << 1) | (if wrapped { 1 } else { 0 }))
+        }
+        self.compact()
+    }
+
+    fn writeRun(&self, cells *u64, run u64, style u64, plain bool) void {
+        const needed = if plain { (run + 7) / 8 + 1 } else { (run + 1) / 2 + 1 }
+        self.ensure(needed)
+        // SAFETY: ensure made room for needed words, and the caller hands over run readable cells.
+        unsafe {
+            const target = self.pool.address + usize.From(self.used)
+            const packed u64 = if plain { 2147483648 } else { 0 }
+            *target = (style << 32) | packed | run
+            var out usize = 1
+            var at u64 = 0
+            if plain {
+                while at < run {
+                    var word u64 = 0
+                    var part u64 = 0
+                    while part < 8 && at + part < run {
+                        word = word | ((*(cells + usize.From(at + part)) & 255) << (part * 8))
+                        part += 1
+                    }
+                    *(target + out) = word
+                    out += 1
+                    at += 8
+                }
+            }
+            if !plain {
+                while at < run {
+                    var word = *(cells + usize.From(at)) & 16777215
+                    if at + 1 < run {
+                        word = word | ((*(cells + usize.From(at + 1)) & 16777215) << 32)
+                    }
+                    *(target + out) = word
+                    out += 1
+                    at += 2
+                }
+            }
+            self.used += u64.From(out)
+        }
+    }
+
+    fn ensure(&self, extra u64) void {
+        if self.used + extra <= self.pool.count return
+        var size = self.pool.count * 2
+        while size < self.used + extra {
+            size = size * 2
+        }
+        self.pool.Grow(size)
+    }
+
+    fn compact(&self) void {
+        if self.count == 0 return
+        const oldest = self.lines.Get(self.first * 2)
+        if oldest < self.pool.count / 2 || oldest < 65536 return
+        self.pool.Move(oldest, 0, self.used - oldest)
+        self.used -= oldest
+        var index u64 = 0
+        while index < self.count {
+            const slot = (self.first + index) % self.limit
+            self.lines.Set(slot * 2, self.lines.Get(slot * 2) - oldest)
+            index += 1
+        }
+    }
+
+    fn Size(self, index u64) u64 {
+        if index >= self.count return 0
+        const slot = (self.first + index) % self.limit
+        (self.lines.Get(slot * 2 + 1) >> 1) & 65535
+    }
+
+    fn Read(self, index u64, &target words, columns u64) bool {
+        target.Fill(0, columns, 0)
+        if index >= self.count return false
+        const slot = (self.first + index) % self.limit
+        var at = self.lines.Get(slot * 2)
+        const info = self.lines.Get(slot * 2 + 1)
+        const size = (info >> 1) & 65535
+        var column u64 = 0
+        while column < size {
+            const header = self.pool.Get(at)
+            at += 1
+            const style = header >> 32
+            const run = header & 2147483647
+            const plain = (header & 2147483648) != 0
+            var part u64 = 0
+            while part < run {
+                var code u64 = 0
+                if plain {
+                    code = (self.pool.Get(at + part / 8) >> ((part % 8) * 8)) & 255
+                }
+                if !plain {
+                    code = (self.pool.Get(at + part / 2) >> ((part % 2) * 32)) & 16777215
+                }
+                if column + part < columns {
+                    target.Set(column + part, (style << 32) | code)
+                }
+                part += 1
+            }
+            at += if plain { (run + 7) / 8 } else { (run + 1) / 2 }
+            column += run
+        }
+        (info & 1) == 1
+    }
+
+    fn PopLast(&self, &target words, columns u64) bool {
+        if self.count == 0 return false
+        const wrapped = self.Read(self.count - 1, &target, columns)
+        const slot = (self.first + self.count - 1) % self.limit
+        self.used = self.lines.Get(slot * 2)
+        self.count -= 1
+        wrapped
+    }
+
+    fn Clear(&self) void {
+        self.used = 0
+        self.first = 0
+        self.count = 0
+    }
+
+    fn SetLimit(&self, limit u64) void {
+        if limit == self.limit return
+        const keep = if self.count < limit { self.count } else { limit }
+        var lines = newWords(if limit == 0 { 1 } else { limit * 2 })
+        var index u64 = 0
+        while index < keep {
+            const slot = (self.first + self.count - keep + index) % self.limit
+            lines.Set(index * 2, self.lines.Get(slot * 2))
+            lines.Set(index * 2 + 1, self.lines.Get(slot * 2 + 1))
+            index += 1
+        }
+        self.lines = lines
+        self.limit = limit
+        self.first = 0
+        self.count = keep
+        if keep == 0 {
+            self.used = 0
+        }
+    }
+
+    fn Bytes(self) u64 {
+        self.pool.Bytes() + self.lines.Bytes()
+    }
+}
+
+fn newHistory(limit u64) history {
+    history {
+        pool = newWords(4096)
+        used = 0
+        lines = newWords(if limit == 0 { 1 } else { limit * 2 })
+        first = 0
+        count = 0
+        limit = limit
+    }
+}

@@ -1,0 +1,254 @@
+package vt.gtk
+
+import std.bytes
+import std.env
+import std.text
+import linux
+import vt
+import sit.glib
+import sit.gobject
+import sit.gtk
+import singularity
+
+// Creates a terminal view running a program in `directory`.
+//
+// `arguments` holds the program followed by its arguments, each ended by
+// a NUL byte; when empty, the user's shell runs. `environment` holds
+// NAME=value entries, each ended by a NUL byte; when empty, the program
+// gets the environment of this process. TERM, COLORTERM and TERM_PROGRAM
+// are always set for the terminal.
+fn New(
+    emitter singularity.Emitter,
+    arguments String,
+    environment String,
+    directory String
+) Result<own TerminalView, String> {
+    const pair = linux.OpenPseudoTerminal() else {
+        return .Err("cannot open a pseudo-terminal")
+    }
+    var path = firstArgument(arguments)
+    var vector = text.Copy(arguments)
+    if text.IsEmpty(path) {
+        path = userShell()
+        vector = path + "\0"
+    }
+    var started = linux.NewProgram(path, vector)
+    started.Environment = if text.IsEmpty(environment) { childEnvironment(inherited()) } else { childEnvironment(text.Copy(environment)) }
+    started.Directory = text.Copy(directory)
+    started.Input = pair.Device
+    started.Output = pair.Device
+    started.Error = pair.Device
+    started.NewSession = true
+    started.ControllingTerminal = true
+    const child = linux.Start(started) else {
+        closeDescriptor(pair.Device)
+        closeDescriptor(pair.Control)
+        return .Err("cannot start " + path)
+    }
+    closeDescriptor(pair.Device)
+    linux.DoNotWait(pair.Control) else {
+        return .Err("cannot configure the pseudo-terminal")
+    }
+    var native = nothing()
+    var slot usize = 0
+    var buffer usize = 0
+    // SAFETY: calloc returns zeroed memory or null; both are checked before use.
+    unsafe {
+        native = drawingAreaNew()
+        slot = pointerAddress(allocate(4, 8))
+        buffer = pointerAddress(allocate(65536, 1))
+        if slot == 0 || buffer == 0 {
+            panic("out of memory")
+        }
+    }
+    const area = gtk.WidgetFrom(native, false)
+    area.SetFocusable(true)
+    area.SetCanFocus(true)
+    area.SetHexpand(true)
+    area.SetVexpand(true)
+    area.AddCssClass("terminal")
+    area.SetCursorFromName("text")
+    var marker = nothing()
+    // SAFETY: a new drawing area for the cursor, owned by the overlay below.
+    unsafe {
+        marker = drawingAreaNew()
+    }
+    const cursorWidget = gtk.WidgetFrom(marker, false)
+    cursorWidget.SetCanTarget(false)
+    cursorWidget.SetCanFocus(false)
+    cursorWidget.SetHalign(.Start)
+    cursorWidget.SetValign(.Start)
+    const overlay = gtk.NewOverlay()
+    overlay.SetChild(area)
+    overlay.AddOverlay(cursorWidget)
+    overlay.SetHexpand(true)
+    overlay.SetVexpand(true)
+    // SAFETY: the view keeps its own reference to the overlay until it is dropped.
+    unsafe {
+        discard objectRefSink(overlay.Pointer())
+    }
+    var made = own TerminalView {
+        area = area
+        native = native
+        outer = overlay.Pointer()
+        marker = marker
+        cursorX = -1
+        cursorY = -1
+        cursorWidth = 0
+        cursorHeight = 0
+        terminal = vt.NewTerminal(80, 24, 10000)
+        emitter = emitter
+        slot = slot
+        layout = nothing()
+        regular = nothing()
+        bold = nothing()
+        italic = nothing()
+        boldItalic = nothing()
+        spacing = nothing()
+        cellWidth = 8
+        cellHeight = 16
+        baseline = 12
+        textShift = 0.0
+        padTop = 8
+        padRight = 8
+        padBottom = 8
+        padLeft = 8
+        backgroundAlpha = 1.0
+        inputEnabled = true
+        tickFunction = 0
+        tickData = 0
+        tickDestroy = 0
+        tickPending = false
+        rowCache = vt.NewRowStore(0, 0)
+        rowSurfaces = 0
+        rowExtras = 0
+        rowStamps = 0
+        stamp = 0
+        cachedColumns = 0
+        frameKeys = 0
+        frameRows = 0
+        frameScale = 0
+        frameWidth = 0
+        frameHeight = 0
+        frameValid = false
+        width = 0
+        height = 0
+        control = pair.Control
+        child = child
+        watch = 0
+        blinker = 0
+        buffer = buffer
+        offset = 0
+        selecting = false
+        selected = false
+        block = false
+        anchorLine = 0
+        anchorColumn = 0
+        headLine = 0
+        headColumn = 0
+        pressedButton = 0
+        focused = false
+        blinkOn = true
+        scrollRest = 0
+        paste = text.NewBuilder()
+        im = nothing()
+        titleChanged = false
+        directoryChanged = false
+        bell = false
+        selectionChanged = false
+        exited = false
+        status = 0
+        pasteFunction = 0
+        pasteData = 0
+        pasteDestroy = 0
+        link = ""
+        linkClicked = false
+        contentsChanged = false
+        resizedCells = false
+    }
+    // SAFETY: the drawing area was just created and is alive.
+    unsafe {
+        made.layout = widgetCreateLayout(native, null<*const u8>())
+    }
+    made.loadFonts("Monospace 11")
+    made.measure()
+    made.connect()
+    .Ok(made)
+}
+
+fn closeDescriptor(descriptor i32) void {
+    // SAFETY: close takes only a descriptor.
+    unsafe {
+        discard syscall("close", descriptor)
+    }
+}
+
+fn userShell() String {
+    const found = env.Get("SHELL") else { return "/bin/sh" }
+    match found {
+        Some(shell): {
+            if text.IsEmpty(shell) return "/bin/sh"
+            return shell
+        }
+        None: {
+            return "/bin/sh"
+        }
+    }
+}
+
+fn firstArgument(arguments String) String {
+    const end = text.Find(arguments, "\0")
+    match end {
+        Some(at): {
+            const head = text.Slice(arguments, 0, at) else { return "" }
+            return head
+        }
+        None: {
+            return text.Copy(arguments)
+        }
+    }
+}
+
+fn inherited() String {
+    const source = linux.OpenToRead("/proc/self/environ") else { return "" }
+    var body = ""
+    while true {
+        const chunk = linux.ReadSome(source, 1048576) else { break }
+        const size = chunk.Len() else { break }
+        if size == 0 break
+        const piece = chunk.Text() else { break }
+        body += piece
+    }
+    closeDescriptor(source)
+    body
+}
+
+fn childEnvironment(body String) String {
+    var kept = ""
+    var rest = text.Copy(body)
+    while !text.IsEmpty(rest) {
+        const end = text.Find(rest, "\0")
+        var entry = ""
+        var after = ""
+        match end {
+            Some(at): {
+                const head = text.Slice(rest, 0, at) else { break }
+                const tail = text.Slice(rest, at + 1, text.ByteLen(rest)) else { break }
+                entry = head
+                after = tail
+            }
+            None: {
+                entry = text.Copy(rest)
+            }
+        }
+        rest = after
+        if text.IsEmpty(entry) continue
+        if text.StartsWith(entry, "TERM=") || text.StartsWith(entry, "COLORTERM=") ||
+            text.StartsWith(entry, "VTE_VERSION=") || text.StartsWith(entry, "COLUMNS=") ||
+            text.StartsWith(entry, "LINES=") || text.StartsWith(entry, "TERM_PROGRAM") {
+            continue
+        }
+        kept += entry + "\0"
+    }
+    kept + "TERM=xterm-256color\0COLORTERM=truecolor\0TERM_PROGRAM=Singularity\0"
+}

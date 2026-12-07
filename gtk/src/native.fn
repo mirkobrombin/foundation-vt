@@ -1,0 +1,166 @@
+package vt.gtk
+
+extern c fn drawingAreaNew() *void as gtk_drawing_area_new
+
+extern c fn drawingAreaSetDrawFunc(
+    area *void,
+    draw extern c fn(*void, *void, i32, i32, *void) void,
+    data *void,
+    destroy extern c fn(*void) void
+) void as gtk_drawing_area_set_draw_func
+
+extern c fn widgetQueueDraw(widget *void) void as gtk_widget_queue_draw
+
+extern c fn widgetCreateLayout(widget *void, text *const u8) *void as gtk_widget_create_pango_layout
+
+extern c fn widgetScaleFactor(widget *void) i32 as gtk_widget_get_scale_factor
+
+extern c fn fontFromString(description *const u8) *void as pango_font_description_from_string
+
+extern c fn fontCopy(description *void) *void as pango_font_description_copy
+
+extern c fn fontFree(description *void) void as pango_font_description_free
+
+extern c fn fontSetWeight(description *void, weight i32) void as pango_font_description_set_weight
+
+extern c fn fontSetStyle(description *void, style i32) void as pango_font_description_set_style
+
+extern c fn layoutSetFont(layout *void, description *void) void as pango_layout_set_font_description
+
+extern c fn layoutSetText(layout *void, text *const u8, length i32) void as pango_layout_set_text
+
+extern c fn layoutPixelSize(layout *void, width *i32, height *i32) void as pango_layout_get_pixel_size
+
+extern c fn layoutSize(layout *void, width *i32, height *i32) void as pango_layout_get_size
+
+extern c fn layoutSetAttributes(layout *void, list *void) void as pango_layout_set_attributes
+
+extern c fn attrListNew() *void as pango_attr_list_new
+
+extern c fn attrListUnref(list *void) void as pango_attr_list_unref
+
+extern c fn attrListInsert(list *void, entry *void) void as pango_attr_list_insert
+
+extern c fn attrLetterSpacing(spacing i32) *void as pango_attr_letter_spacing_new
+
+extern c fn layoutBaseline(layout *void) i32 as pango_layout_get_baseline
+
+extern c fn showLayout(cairo *void, layout *void) void as pango_cairo_show_layout
+
+extern c fn recordingSurfaceNew(content i32, extents *void) *void as cairo_recording_surface_create
+
+extern c fn cairoNew(surface *void) *void as cairo_create
+
+extern c fn cairoFree(cairo *void) void as cairo_destroy
+
+extern c fn surfaceFree(surface *void) void as cairo_surface_destroy
+
+extern c fn setColor(cairo *void, red f64, green f64, blue f64, alpha f64) void as cairo_set_source_rgba
+
+extern c fn rectangle(cairo *void, x f64, y f64, width f64, height f64) void as cairo_rectangle
+
+extern c fn fill(cairo *void) void as cairo_fill
+
+extern c fn moveTo(cairo *void, x f64, y f64) void as cairo_move_to
+
+extern c fn lineTo(cairo *void, x f64, y f64) void as cairo_line_to
+
+extern c fn curveTo(cairo *void, x1 f64, y1 f64, x2 f64, y2 f64, x3 f64, y3 f64) void as cairo_curve_to
+
+extern c fn stroke(cairo *void) void as cairo_stroke
+
+extern c fn setLineWidth(cairo *void, width f64) void as cairo_set_line_width
+
+extern c fn setDash(cairo *void, dashes *const f64, count i32, offset f64) void as cairo_set_dash
+
+extern c fn setSourceSurface(cairo *void, surface *void, x f64, y f64) void as cairo_set_source_surface
+
+extern c fn paint(cairo *void) void as cairo_paint
+
+extern c fn imNew() *void as gtk_im_multicontext_new
+
+extern c fn imSetClient(context *void, widget *void) void as gtk_im_context_set_client_widget
+
+extern c fn imFocusIn(context *void) void as gtk_im_context_focus_in
+
+extern c fn imFocusOut(context *void) void as gtk_im_context_focus_out
+
+extern c fn imReset(context *void) void as gtk_im_context_reset
+
+extern c fn keySetIm(controller *void, context *void) void as gtk_event_controller_key_set_im_context
+
+extern c fn keyControllerNew() *void as gtk_event_controller_key_new
+
+extern c fn clickNew() *void as gtk_gesture_click_new
+
+extern c fn singleSetButton(gesture *void, button u32) void as gtk_gesture_single_set_button
+
+extern c fn singleCurrentButton(gesture *void) u32 as gtk_gesture_single_get_current_button
+
+extern c fn controllerState(controller *void) u32 as gtk_event_controller_get_current_event_state
+
+extern c fn motionNew() *void as gtk_event_controller_motion_new
+
+extern c fn scrollNew(flags u32) *void as gtk_event_controller_scroll_new
+
+extern c fn focusNew() *void as gtk_event_controller_focus_new
+
+extern c fn addController(widget *void, controller *void) void as gtk_widget_add_controller
+
+extern c fn widgetClipboard(widget *void) *void as gtk_widget_get_clipboard
+
+extern c fn widgetPrimary(widget *void) *void as gtk_widget_get_primary_clipboard
+
+extern c fn clipboardSetText(clipboard *void, text *const u8) void as gdk_clipboard_set_text
+
+extern c fn clipboardReadText(
+    clipboard *void,
+    cancellable *void,
+    done extern c fn(*void, *void, *void) void,
+    data *void
+) void as gdk_clipboard_read_text_async
+
+extern c fn clipboardReadTextFinish(clipboard *void, result *void, error *void) *u8 as gdk_clipboard_read_text_finish
+
+extern c fn unixFdAdd(
+    priority i32,
+    descriptor i32,
+    condition u32,
+    ready extern c fn(i32, u32, *void) i32,
+    data *void,
+    destroy extern c fn(*void) void
+) u32 as g_unix_fd_add_full
+
+extern c fn sourceRemove(source u32) i32 as g_source_remove
+
+extern c fn keyvalToUnicode(keyval u32) u32 as gdk_keyval_to_unicode
+
+extern c fn allocate(count usize, size usize) *void as calloc
+
+extern c fn release(memory *void) void as free
+
+extern c fn objectUnref(instance *void) void as g_object_unref
+
+extern c fn imageSurfaceNew(format i32, width i32, height i32) *void as cairo_image_surface_create
+
+extern c fn writePng(surface *void, path *const u8) i32 as cairo_surface_write_to_png
+
+extern c fn keepTickData(data *void) void as vt_gtk_keep_tick_data {
+    discard data
+}
+
+fn keepTickDataPointer() extern c fn(*void) void {
+    keepTickData
+}
+
+extern c fn widgetHasFocus(widget *void) i32 as gtk_widget_has_focus
+
+extern c fn setOperator(cairo *void, operation i32) void as cairo_set_operator
+
+extern c fn surfaceSetDeviceScale(surface *void, x f64, y f64) void as cairo_surface_set_device_scale
+
+extern c fn drawingAreaSetContentWidth(area *void, width i32) void as gtk_drawing_area_set_content_width
+
+extern c fn drawingAreaSetContentHeight(area *void, height i32) void as gtk_drawing_area_set_content_height
+
+extern c fn objectRefSink(object *void) *void as g_object_ref_sink

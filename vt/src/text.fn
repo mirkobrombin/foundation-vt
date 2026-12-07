@@ -1,0 +1,254 @@
+package vt
+
+import std.format
+import std.text
+
+// A place in the terminal: a line, as `Terminal.CellAt` counts them, and
+// a column.
+struct Position {
+    // Holds the line; negative lines are in the scrollback.
+    Line i64
+    // Holds the column.
+    Column u32
+}
+
+methods Terminal {
+    // Returns the first line that still exists, a negative number when
+    // the scrollback holds lines.
+    fn FirstLine(self) i64 {
+        0 - signed(self.ScrollbackLines())
+    }
+
+    // Returns the text between two positions, both included. A block
+    // selection takes the same columns from every line.
+    fn Text(self, from Position, to Position, block bool) String {
+        self.extract(from, to, block, false)
+    }
+
+    // Returns the text between two positions with its colours and
+    // attributes as escape sequences, so that feeding it to a terminal
+    // shows it the same way.
+    fn FormattedText(self, from Position, to Position) String {
+        self.extract(from, to, false, true)
+    }
+
+    // Returns the whole scrollback and screen with colours and
+    // attributes.
+    fn FormattedContents(self) String {
+        const last = signed(self.screen.rows) - 1
+        self.FormattedText(
+            Position { Line = self.FirstLine() Column = 0 },
+            Position { Line = last Column = low32(self.screen.columns - 1) }
+        )
+    }
+
+    // Returns the text of one line without trailing blanks.
+    fn LineText(self, line i64) String {
+        self.Text(
+            Position { Line = line Column = 0 },
+            Position { Line = line Column = low32(self.screen.columns - 1) },
+            false
+        )
+    }
+
+    fn extract(self, from Position, to Position, block bool, styled bool) String {
+        var builder = text.NewBuilder()
+        var row = newWords(self.screen.columns)
+        var line = from.Line
+        var current u64 = 0
+        while line <= to.Line {
+            const wrapped = self.loadWords(line, &row)
+            var start u64 = 0
+            var end = self.screen.columns
+            if block || line == from.Line {
+                start = wide64(from.Column)
+            }
+            if block || line == to.Line {
+                end = wide64(to.Column) + 1
+            }
+            if end > self.screen.columns {
+                end = self.screen.columns
+            }
+            var used = end
+            while used > start && row.Get(used - 1) == 0 {
+                used -= 1
+            }
+            if !styled {
+                while used > start && cellCode(row.Get(used - 1)) == 0 && (row.Get(used - 1) & cellCluster()) == 0 {
+                    used -= 1
+                }
+            }
+            var column = start
+            while column < used {
+                const raw = row.Get(column)
+                column += 1
+                if (raw & cellSpacer()) != 0 continue
+                if styled && cellStyle(raw) != current {
+                    current = cellStyle(raw)
+                    discard builder.Write(self.styleSequence(current))
+                }
+                if (raw & cellCluster()) != 0 {
+                    discard builder.Write(self.ClusterText(low32(cellCode(raw) + 1)))
+                    continue
+                }
+                const code = cellCode(raw)
+                discard builder.WriteCodePoint(if code == 0 { 32 } else { code })
+            }
+            const joined = wrapped && !block && used == self.screen.columns
+            if line < to.Line && !joined {
+                if styled && current != 0 {
+                    current = 0
+                    discard builder.Write(escapeChar() + "[0m")
+                }
+                discard builder.Write(if styled { "\r\n" } else { "\n" })
+            }
+            line += 1
+        }
+        if styled && current != 0 {
+            discard builder.Write(escapeChar() + "[0m")
+        }
+        const done = builder.Finish() else { return "" }
+        done
+    }
+
+    fn loadWords(self, line i64, &row words) bool {
+        row.Fill(0, row.count, 0)
+        if line >= 0 {
+            const screenRow = unsigned(line)
+            if screenRow >= self.screen.rows return false
+            var column u64 = 0
+            while column < self.screen.columns {
+                row.Set(column, self.screen.Cell(screenRow, column))
+                column += 1
+            }
+            return self.screen.Wrapped(screenRow)
+        }
+        if self.alternate return false
+        const back = unsigned(0 - line)
+        const count = self.lines.Len()
+        if back > count return false
+        self.lines.Read(count - back, &row, self.screen.columns)
+    }
+
+    fn styleSequence(self, id u64) String {
+        const style = self.look.Look(id)
+        var codes = "0"
+        if style.Bold {
+            codes += ";1"
+        }
+        if style.Dim {
+            codes += ";2"
+        }
+        if style.Italic {
+            codes += ";3"
+        }
+        match style.Underline {
+            None: {}
+            Single: {
+                codes += ";4"
+            }
+            Double: {
+                codes += ";4:2"
+            }
+            Curly: {
+                codes += ";4:3"
+            }
+            Dotted: {
+                codes += ";4:4"
+            }
+            Dashed: {
+                codes += ";4:5"
+            }
+        }
+        if style.Blink {
+            codes += ";5"
+        }
+        if style.Inverse {
+            codes += ";7"
+        }
+        if style.Hidden {
+            codes += ";8"
+        }
+        if style.Strike {
+            codes += ";9"
+        }
+        if style.Overline {
+            codes += ";53"
+        }
+        codes += colorCodes(style.Foreground, 30, 38)
+        codes += colorCodes(style.Background, 40, 48)
+        match style.Decoration {
+            Default: {}
+            Palette(index): {
+                codes += ";58:5:" + format.U8(index)
+            }
+            Rgb(value): {
+                codes += ";58:2::" + format.U32((value >> 16) & 255) + ":" + format.U32((value >> 8) & 255) + ":" + format.U32(value & 255)
+            }
+        }
+        escapeChar() + "[" + codes + "m"
+    }
+
+    // Looks for `needle` from a position onward, or backward, and returns
+    // where it starts. Letters match regardless of case.
+    fn Find(self, needle String, from Position, backward bool) Option<Position> {
+        const wanted = lowerAscii(needle)
+        if text.IsEmpty(wanted) return .None
+        const last = signed(self.screen.rows) - 1
+        var line = from.Line
+        while line >= self.FirstLine() && line <= last {
+            const haystack = lowerAscii(self.LineText(line))
+            const found = text.Find(haystack, wanted)
+            match found {
+                Some(offset): {
+                    const column = columnOfByte(haystack, offset)
+                    const after = line != from.Line || (!backward && column >= from.Column) || (backward && column < from.Column)
+                    if after {
+                        return .Some(Position { Line = line Column = column })
+                    }
+                }
+                None: {}
+            }
+            line += if backward { -1 } else { 1 }
+        }
+        .None
+    }
+}
+
+fn columnOfByte(value String, offset u64) u32 {
+    var column u32 = 0
+    var at u64 = 0
+    while at < offset {
+        const byte = text.ByteAt(value, at) else { return column }
+        if byte < 128 || byte >= 192 {
+            column += 1
+        }
+        at += 1
+    }
+    column
+}
+
+fn colorCodes(color Color, base u64, extended u64) String {
+    match color {
+        Default: ""
+        Palette(index): {
+            if index < 8 return ";" + format.U64(base + u64.From(index))
+            if index < 16 return ";" + format.U64(base + 60 + u64.From(index) - 8)
+            ";" + format.U64(extended) + ";5;" + format.U8(index)
+        }
+        Rgb(value): ";" + format.U64(extended) + ";2;" + format.U32((value >> 16) & 255) + ";" + format.U32((value >> 8) & 255) + ";" + format.U32(value & 255)
+    }
+}
+
+fn lowerAscii(value String) String {
+    var source = newBytePool()
+    source.PushText(value)
+    var target = newBytePool()
+    var at u64 = 0
+    while at < source.length {
+        const byte = source.At(at)
+        target.Push(if byte >= 65 && byte <= 90 { byte + 32 } else { byte })
+        at += 1
+    }
+    target.Text()
+}

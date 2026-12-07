@@ -1,0 +1,138 @@
+package vt
+
+import std.format
+import std.text
+
+fn esc() String {
+    escapeChar()
+}
+
+fn expectText(terminal Terminal, line i64, wanted String) void {
+    const found = terminal.LineText(line)
+    if found != wanted {
+        panic("line " + format.I64(line) + " is [" + found + "], wanted [" + wanted + "]")
+    }
+}
+
+test "plain text lands at the cursor and wraps" {
+    var terminal = NewTerminal(10, 3, 100)
+    terminal.FeedText("hello world")
+    expectText(terminal, 0, "hello worl")
+    expectText(terminal, 1, "d")
+    expect(terminal.CursorRow() == 1 && terminal.CursorColumn() == 1)
+}
+
+test "cursor addressing and erasing" {
+    var terminal = NewTerminal(10, 3, 100)
+    terminal.FeedText("abcdefghij" + esc() + "[1;4H" + esc() + "[K")
+    expectText(terminal, 0, "abc")
+    terminal.FeedText(esc() + "[2J" + esc() + "[3;2Hx")
+    expectText(terminal, 2, " x")
+    expectText(terminal, 0, "")
+}
+
+test "lines scrolling off the top go to the scrollback" {
+    var terminal = NewTerminal(10, 2, 100)
+    terminal.FeedText("one\r\ntwo\r\nthree\r\nfour")
+    expect(terminal.ScrollbackLines() == 2)
+    expectText(terminal, -2, "one")
+    expectText(terminal, -1, "two")
+    expectText(terminal, 0, "three")
+    expectText(terminal, 1, "four")
+}
+
+test "truecolor and curly underline are kept" {
+    var terminal = NewTerminal(10, 2, 100)
+    terminal.FeedText(esc() + "[38;2;10;20;30;4:3mA" + esc() + "[0mB")
+    const styled = terminal.Style(terminal.CellAt(0, 0).Style)
+    match styled.Foreground {
+        Rgb(value): expect(value == 660510)
+        _: panic("not rgb")
+    }
+    match styled.Underline {
+        Curly: {}
+        _: panic("not curly")
+    }
+    expect(terminal.CellAt(0, 1).Style == 0)
+}
+
+test "the alternate screen keeps the main one" {
+    var terminal = NewTerminal(10, 2, 100)
+    terminal.FeedText("main" + esc() + "[?1049h" + esc() + "[Halt")
+    expectText(terminal, 0, "alt")
+    terminal.FeedText(esc() + "[?1049l")
+    expectText(terminal, 0, "main")
+    expect(terminal.CursorColumn() == 4)
+}
+
+test "the program gets answers to its questions" {
+    var terminal = NewTerminal(10, 5, 100)
+    terminal.FeedText(esc() + "[3;4H" + esc() + "[6n")
+    expect(terminal.TakeReply() == esc() + "[3;4R")
+    terminal.FeedText(esc() + "[c")
+    expect(text.StartsWith(terminal.TakeReply(), esc() + "[?"))
+}
+
+test "titles and directories are announced" {
+    var terminal = NewTerminal(10, 2, 100)
+    terminal.FeedText(esc() + "]0;hello" + codePointText(7) + esc() + "]7;file:///tmp" + esc() + "\\")
+    const changes = terminal.TakeChanges()
+    expect(changes.Title && changes.Directory)
+    expect(terminal.Title() == "hello")
+    expect(terminal.CurrentDirectory() == "file:///tmp")
+}
+
+test "wide characters take two cells and combining marks join" {
+    var terminal = NewTerminal(10, 2, 100)
+    terminal.FeedText("漢é")
+    expect(terminal.CellAt(0, 0).Wide && terminal.CellAt(0, 1).Spacer)
+    expect(terminal.CursorColumn() == 3)
+    expectText(terminal, 0, "漢é")
+}
+
+test "lines flow again when the width changes" {
+    var terminal = NewTerminal(10, 3, 100)
+    terminal.FeedText("abcdefghijklmno")
+    terminal.Resize(20, 3)
+    expectText(terminal, 0, "abcdefghijklmno")
+    expect(terminal.CursorRow() == 0 && terminal.CursorColumn() == 15)
+    terminal.Resize(5, 3)
+    expectText(terminal, 0, "abcde")
+    expectText(terminal, 2, "klmno")
+}
+
+test "formatted text feeds back to the same look" {
+    var terminal = NewTerminal(10, 2, 100)
+    terminal.FeedText(esc() + "[1;31mred" + esc() + "[0m ok")
+    const saved = terminal.FormattedContents()
+    var copy = NewTerminal(10, 2, 100)
+    copy.FeedText(saved)
+    expectText(copy, 0, "red ok")
+    const style = copy.Style(copy.CellAt(0, 0).Style)
+    expect(style.Bold)
+    match style.Foreground {
+        Palette(index): expect(index == 1)
+        _: panic("lost the colour")
+    }
+}
+
+test "keys and pastes are encoded for the program" {
+    var terminal = NewTerminal(10, 2, 100)
+    const plain = Modifiers { Shift = false Alt = false Control = false Super = false }
+    expect(terminal.EncodeKey(.Up, plain) == esc() + "[A")
+    terminal.FeedText(esc() + "[?1h" + esc() + "[?2004h")
+    expect(terminal.EncodeKey(.Up, plain) == esc() + "OA")
+    expect(terminal.EncodePaste("a\nb") == esc() + "[200~a\rb" + esc() + "[201~")
+    const control = Modifiers { Shift = false Alt = false Control = true Super = false }
+    expect(terminal.EncodeKey(.Character(99), control) == codePointText(3))
+}
+
+test "search finds text in the scrollback" {
+    var terminal = NewTerminal(10, 2, 100)
+    terminal.FeedText("alpha\r\nBeta\r\ngamma\r\ndelta")
+    const found = terminal.Find("beta", Position { Line = 1 Column = 0 }, true)
+    match found {
+        Some(at): expect(at.Line == -1 && at.Column == 0)
+        None: panic("not found")
+    }
+}

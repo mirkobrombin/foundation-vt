@@ -1,0 +1,11 @@
+format foundation.package/v1
+name vtdemo
+version 0.1.0
+language 1
+fcs strict
+source src
+dependency vt.gtk 0.1.0 path ../gtk
+dependency singularity 0.1.0 path ../../libsingularity/foundation/singularity
+dependency sit.glib 0.1.0 path ../../sit/foundation/glib
+dependency sit.gobject 0.1.0 path ../../sit/foundation/gobject
+dependency sit.gtk 0.1.0 path ../../sit/foundation/gtk

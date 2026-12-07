@@ -1,0 +1,155 @@
+package vt
+
+methods Terminal {
+    fn chain(self, index u64) u64 {
+        var length u64 = 1
+        while index + length - 1 < self.paramCount && self.colons.Get(index + length - 1) == 1 {
+            length += 1
+        }
+        length
+    }
+
+    fn extendedColor(self, index u64, &used u64) Color {
+        const linked = self.chain(index)
+        const mode = self.rawParam(index + 1)
+        if linked > 1 {
+            used = linked
+            if mode == 5 && linked >= 3 {
+                return .Palette(low8(self.rawParam(index + 2)))
+            }
+            if mode == 2 && linked >= 6 {
+                return rgb(self.rawParam(index + 3), self.rawParam(index + 4), self.rawParam(index + 5))
+            }
+            if mode == 2 && linked == 5 {
+                return rgb(self.rawParam(index + 2), self.rawParam(index + 3), self.rawParam(index + 4))
+            }
+            return .Default
+        }
+        if mode == 5 {
+            used = 3
+            return .Palette(low8(self.rawParam(index + 2)))
+        }
+        if mode == 2 {
+            used = 5
+            return rgb(self.rawParam(index + 2), self.rawParam(index + 3), self.rawParam(index + 4))
+        }
+        used = 1
+        .Default
+    }
+
+    fn graphics(&self) void {
+        var style = self.style
+        if self.paramCount == 0 {
+            self.setStyle(PlainStyle())
+            return
+        }
+        var index u64 = 0
+        while index < self.paramCount {
+            const code = self.rawParam(index)
+            var used u64 = 1
+            if code == 0 {
+                const link = style.Link
+                style = PlainStyle()
+                style.Link = link
+            }
+            if code == 1 {
+                style.Bold = true
+            }
+            if code == 2 {
+                style.Dim = true
+            }
+            if code == 3 {
+                style.Italic = true
+            }
+            if code == 4 {
+                style.Underline = .Single
+                if self.colons.Get(index) == 1 {
+                    used = self.chain(index)
+                    style.Underline = underlineOf(self.rawParam(index + 1))
+                }
+            }
+            if code == 5 || code == 6 {
+                style.Blink = true
+            }
+            if code == 7 {
+                style.Inverse = true
+            }
+            if code == 8 {
+                style.Hidden = true
+            }
+            if code == 9 {
+                style.Strike = true
+            }
+            if code == 21 {
+                style.Underline = .Double
+            }
+            if code == 22 {
+                style.Bold = false
+                style.Dim = false
+            }
+            if code == 23 {
+                style.Italic = false
+            }
+            if code == 24 {
+                style.Underline = .None
+            }
+            if code == 25 {
+                style.Blink = false
+            }
+            if code == 27 {
+                style.Inverse = false
+            }
+            if code == 28 {
+                style.Hidden = false
+            }
+            if code == 29 {
+                style.Strike = false
+            }
+            if code >= 30 && code <= 37 {
+                style.Foreground = .Palette(low8(code - 30))
+            }
+            if code == 38 {
+                style.Foreground = self.extendedColor(index, &used)
+            }
+            if code == 39 {
+                style.Foreground = .Default
+            }
+            if code >= 40 && code <= 47 {
+                style.Background = .Palette(low8(code - 40))
+            }
+            if code == 48 {
+                style.Background = self.extendedColor(index, &used)
+            }
+            if code == 49 {
+                style.Background = .Default
+            }
+            if code == 53 {
+                style.Overline = true
+            }
+            if code == 55 {
+                style.Overline = false
+            }
+            if code == 58 {
+                style.Decoration = self.extendedColor(index, &used)
+            }
+            if code == 59 {
+                style.Decoration = .Default
+            }
+            if code >= 90 && code <= 97 {
+                style.Foreground = .Palette(low8(code - 82))
+            }
+            if code >= 100 && code <= 107 {
+                style.Background = .Palette(low8(code - 92))
+            }
+            if code != 4 && code != 38 && code != 48 && code != 58 && self.colons.Get(index) == 1 {
+                used = self.chain(index)
+            }
+            index += if used == 0 { 1 } else { used }
+        }
+        self.setStyle(style)
+    }
+}
+
+fn rgb(red u64, green u64, blue u64) Color {
+    .Rgb(low32(((red & 255) << 16) | ((green & 255) << 8) | (blue & 255)))
+}

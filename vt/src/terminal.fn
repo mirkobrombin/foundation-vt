@@ -1,0 +1,194 @@
+package vt
+
+import std.bytes
+import std.collections
+import std.format
+
+// How the cursor is drawn.
+enum CursorShape {
+    Block
+    Underline
+    Bar
+}
+
+// Which mouse events the program asked for.
+enum MouseTracking {
+    Off
+    Clicks
+    Presses
+    Drags
+    Motion
+}
+
+enum parseState {
+    Ground
+    Escape
+    EscapeIntermediate
+    CsiEntry
+    CsiParam
+    CsiIntermediate
+    CsiIgnore
+    DcsEntry
+    DcsParam
+    DcsIntermediate
+    DcsPassthrough
+    DcsIgnore
+    OscString
+    IgnoredString
+}
+
+struct savedCursor {
+    row u64
+    column u64
+    style Style
+    origin bool
+    pending bool
+    g0 u64
+    g1 u64
+    shifted bool
+}
+
+fn homeCursor() savedCursor {
+    savedCursor {
+        row = 0
+        column = 0
+        style = PlainStyle()
+        origin = false
+        pending = false
+        g0 = 0
+        g1 = 0
+        shifted = false
+    }
+}
+
+// A terminal emulator without a display: it reads what a program writes,
+// keeps the screen and the scrollback, and tells what to answer.
+struct Terminal {
+    screen screen
+    other screen
+    alternate bool
+    lines history
+    look styles
+    width widths
+    clusters words
+    clusterIndex words
+    clusterCount u64
+    links stringPool
+    linkIds words
+    row u64
+    column u64
+    pending bool
+    style Style
+    styleId u64
+    blank u64
+    top u64
+    bottom u64
+    tabs words
+    g0 u64
+    g1 u64
+    shifted bool
+    saved savedCursor
+    savedOther savedCursor
+    state parseState
+    params words
+    colons words
+    paramCount u64
+    haveParam bool
+    marker u64
+    intermediates u64
+    utf8 u64
+    utf8Left u64
+    osc bytePool
+    dcs bytePool
+    stringEscape bool
+    reply bytePool
+    last u64
+    applicationCursor bool
+    applicationKeypad bool
+    origin bool
+    autowrap bool
+    insert bool
+    newline bool
+    cursorVisible bool
+    reverse bool
+    blink bool
+    shape CursorShape
+    tracking MouseTracking
+    sgrMouse bool
+    utf8Mouse bool
+    urxvtMouse bool
+    pixelMouse bool
+    focusEvents bool
+    bracketedPaste bool
+    alternateScroll bool
+    synchronized bool
+    title String
+    iconTitle String
+    titles own collections.List<String>
+    directory String
+    file String
+    clipboard String
+    clipboardTarget String
+    bells u64
+    changes u64
+    palette words
+    cellWidth u64
+    cellHeight u64
+    scrolled u64
+}
+
+// Tells what changed since the last call to `Terminal.TakeChanges`.
+struct Changes {
+    // Tells that the window title changed.
+    Title bool
+    // Tells that the working directory the shell announced changed.
+    Directory bool
+    // Tells how many times the program rang the bell.
+    Bells u64
+    // Tells that the program asked to put text on the clipboard.
+    Clipboard bool
+    // Tells that anything on screen changed.
+    Contents bool
+    // Tells that the colours of the palette changed.
+    Colors bool
+    // Tells that the terminal was reset.
+    Reset bool
+    // Tells how many lines went into the scrollback.
+    Scrolled u64
+}
+
+fn xtermPalette() words {
+    var table = newWords(259)
+    const base [16]u32 = [
+        0, 13434880, 52480, 13487360, 2003199, 13435085, 52685, 15132390,
+        8355711, 16711680, 65280, 16776960, 6056191, 16711935, 65535, 16777215
+    ]
+    var index u64 = 0
+    for value in base {
+        table.Set(index, wide64(value))
+        index += 1
+    }
+    var cube u64 = 0
+    while cube < 216 {
+        const red = cubeStep(cube / 36)
+        const green = cubeStep((cube / 6) % 6)
+        const blue = cubeStep(cube % 6)
+        table.Set(16 + cube, (red << 16) | (green << 8) | blue)
+        cube += 1
+    }
+    var gray u64 = 0
+    while gray < 24 {
+        const level = gray * 10 + 8
+        table.Set(232 + gray, (level << 16) | (level << 8) | level)
+        gray += 1
+    }
+    table.Set(256, 16777215)
+    table.Set(257, 0)
+    table.Set(258, 16777215)
+    table
+}
+
+fn cubeStep(value u64) u64 {
+    if value == 0 return 0
+    55 + value * 40
+}

@@ -1,0 +1,579 @@
+package vt.gtk
+
+import std.text
+import vt
+import sit.glib
+import sit.gtk
+
+struct rgb {
+    red f64
+    green f64
+    blue f64
+}
+
+fn rgbOf(value u32) rgb {
+    rgb {
+        red = colorPart((value >> 16) & 255)
+        green = colorPart((value >> 8) & 255)
+        blue = colorPart(value & 255)
+    }
+}
+
+fn colorPart(value u32) f64 {
+    const part = f64.From(value)
+    part / 255.0
+}
+
+fn real(value i64) f64 {
+    const converted = f64.From(value) else { return 0.0 }
+    converted
+}
+
+methods TerminalView {
+    // Asks for the terminal to be drawn again at the next frame.
+    fn Render(&self) void {
+        if self.tickPending || self.tickFunction == 0 return
+        self.tickPending = true
+        // SAFETY: the tick callback lives as long as the view and is kept after each run.
+        unsafe {
+            discard gtk.AddTickCallback(
+                self.native,
+                pointerFromAddress<extern c fn(*void, *void, *void) i32>(self.tickFunction),
+                pointerFromAddress<*void>(self.tickData),
+                keepTickDataPointer()
+            )
+        }
+    }
+
+    fn paint(&self) void {
+        self.tickPending = false
+        if self.width <= 0 || self.height <= 0 return
+        const palette = self.colors()
+        const rows = u64.From(self.terminal.Rows())
+        self.prepareFrame(rows)
+        self.prepareCache()
+        self.stamp += 1
+        var image = nothing()
+        // SAFETY: the slot holds the frame image made by prepareFrame.
+        unsafe {
+            image = *pointerFromAddress<**void>(self.slot)
+        }
+        if isNull(image) return
+        var cairo = nothing()
+        // SAFETY: the frame image is alive; the context is freed below.
+        unsafe {
+            cairo = cairoNew(image)
+        }
+        const back = rgbOf(palette.background)
+        if !self.frameValid {
+            // SAFETY: the context is alive.
+            unsafe {
+                setOperator(cairo, 1)
+                setColor(cairo, back.red, back.green, back.blue, self.backgroundAlpha)
+                paint(cairo)
+                setOperator(cairo, 2)
+            }
+        }
+        var row u64 = 0
+        while row < rows {
+            const line = signed(row) - signed(self.offset)
+            const key = self.terminal.Line(line).Hash() ^ (self.selectionKey(line) * 3 + 1)
+            var known u64 = 0
+            // SAFETY: frameKeys holds frameRows entries and row is below it.
+            unsafe {
+                known = *(pointerFromAddress<*u64>(self.frameKeys) + usize.From(row))
+            }
+            if !self.frameValid || known != key {
+                const y = self.padTop + signed(row) * self.cellHeight
+                const surface = self.rowSurface(line, palette)
+                // SAFETY: the context, the row surface and the key array are alive.
+                unsafe {
+                    setOperator(cairo, 1)
+                    setColor(cairo, back.red, back.green, back.blue, self.backgroundAlpha)
+                    rectangle(cairo, 0.0, real(y), real(self.width), real(self.cellHeight))
+                    fill(cairo)
+                    setOperator(cairo, 2)
+                    setSourceSurface(cairo, surface, 0.0, real(y))
+                    paint(cairo)
+                    *(pointerFromAddress<*u64>(self.frameKeys) + usize.From(row)) = key
+                }
+            }
+            row += 1
+        }
+        // SAFETY: the context was created above.
+        unsafe {
+            cairoFree(cairo)
+        }
+        self.frameValid = true
+        self.paintCursor()
+        self.queueShow()
+    }
+
+    fn queueShow(self) void {
+        // SAFETY: the widget is alive while the view is.
+        unsafe {
+            widgetQueueDraw(self.native)
+        }
+    }
+
+    fn prepareFrame(&self, rows u64) void {
+        var scale i32 = 1
+        // SAFETY: the widget is alive while the view is.
+        unsafe {
+            scale = widgetScaleFactor(self.native)
+        }
+        if scale < 1 {
+            scale = 1
+        }
+        const same = self.frameScale == scale && self.frameWidth == self.width && self.frameHeight == self.height
+        if same && self.frameRows == rows && self.frameKeys != 0 return
+        const entries u64 = if rows == 0 { 1 } else { rows }
+        // SAFETY: the old key array came from calloc; calloc returns zeroed memory or null.
+        unsafe {
+            if self.frameKeys != 0 {
+                release(pointerFromAddress<*void>(self.frameKeys))
+            }
+            self.frameKeys = pointerAddress(allocate(usize.From(entries), 8))
+            if self.frameKeys == 0 {
+                panic("out of memory")
+            }
+        }
+        self.frameRows = rows
+        self.frameValid = false
+        if same return
+        const factor = i64.From(scale)
+        const across = i32.From(self.width * factor) else { return }
+        const down = i32.From(self.height * factor) else { return }
+        const ratio = real(factor)
+        // SAFETY: the slot belongs to the view; the old image is released once replaced.
+        unsafe {
+            const frame = pointerFromAddress<**void>(self.slot)
+            const old = *frame
+            const image = imageSurfaceNew(0, across, down)
+            surfaceSetDeviceScale(image, ratio, ratio)
+            *frame = image
+            if !isNull(old) {
+                surfaceFree(old)
+            }
+        }
+        self.frameScale = scale
+        self.frameWidth = self.width
+        self.frameHeight = self.height
+    }
+
+    fn paintCursor(&self) void {
+        const palette = self.colors()
+        const row = i64.From(self.terminal.CursorRow())
+        const column = i64.From(self.terminal.CursorColumn())
+        const cell = self.terminal.CellAt(row, self.terminal.CursorColumn())
+        const x = self.padLeft + column * self.cellWidth
+        const y = self.padTop + row * self.cellHeight
+        const span i64 = if cell.Wide { 2 } else { 1 }
+        // SAFETY: the slot holds four entries; the old cursor is released once replaced.
+        unsafe {
+            const surface = recordingSurfaceNew(12288, nothing())
+            const cairo = cairoNew(surface)
+            self.drawCursor(cairo, palette)
+            cairoFree(cairo)
+            const frame = pointerFromAddress<**void>(self.slot)
+            const old = *(frame + 1)
+            *(frame + 1) = surface
+            if !isNull(old) {
+                surfaceFree(old)
+            }
+            const place = pointerFromAddress<*u64>(self.slot)
+            *(place + 2) = unsigned(x)
+            *(place + 3) = unsigned(y)
+        }
+        const marker = gtk.WidgetFrom(self.marker, false)
+        if x != self.cursorX || y != self.cursorY {
+            const left = i32.From(x) else { return }
+            const top = i32.From(y) else { return }
+            marker.SetMarginStart(left)
+            marker.SetMarginTop(top)
+            self.cursorX = x
+            self.cursorY = y
+        }
+        const across = span * self.cellWidth
+        if across != self.cursorWidth || self.cellHeight != self.cursorHeight {
+            const wide = i32.From(across) else { return }
+            const tall = i32.From(self.cellHeight) else { return }
+            // SAFETY: the cursor area is alive while the view is.
+            unsafe {
+                drawingAreaSetContentWidth(self.marker, wide)
+                drawingAreaSetContentHeight(self.marker, tall)
+            }
+            self.cursorWidth = across
+            self.cursorHeight = self.cellHeight
+        }
+        // SAFETY: the cursor area is alive while the view is.
+        unsafe {
+            widgetQueueDraw(self.marker)
+        }
+    }
+
+    // Saves what the view shows as a PNG image.
+    fn Snapshot(&self, path String) bool {
+        if self.width <= 0 || self.height <= 0 return false
+        self.paint()
+        const name = glib.NewCText(path)
+        var written i32 = 1
+        const across = i32.From(self.width) else { return false }
+        const down = i32.From(self.height) else { return false }
+        // SAFETY: the image surface and context are created and freed here; the slot holds live surfaces or null.
+        unsafe {
+            const surface = imageSurfaceNew(0, across, down)
+            const cairo = cairoNew(surface)
+            const frame = pointerFromAddress<**void>(self.slot)
+            if !isNull(*frame) {
+                setSourceSurface(cairo, *frame, 0.0, 0.0)
+                paint(cairo)
+            }
+            if !isNull(*(frame + 1)) {
+                setSourceSurface(cairo, *(frame + 1), 0.0, 0.0)
+                paint(cairo)
+            }
+            cairoFree(cairo)
+            written = writePng(surface, name.Pointer())
+            surfaceFree(surface)
+        }
+        written == 0
+    }
+
+    fn colors(self) colorSet {
+        var foreground = self.terminal.ForegroundColor()
+        var background = self.terminal.BackgroundColor()
+        if self.terminal.ReverseVideo() {
+            const swap = foreground
+            foreground = background
+            background = swap
+        }
+        colorSet { foreground = foreground background = background cursor = self.terminal.CursorColor() }
+    }
+
+    fn prepareCache(&self) void {
+        const columns = u64.From(self.terminal.Columns())
+        const wanted = u64.From(self.terminal.Rows()) * 3 + 8
+        if self.rowSurfaces != 0 && self.rowCache.Capacity() == wanted && self.cacheColumns() == columns return
+        self.clearCache()
+        self.rowCache = vt.NewRowStore(wanted, columns)
+        // SAFETY: calloc returns zeroed memory or null, checked before use.
+        unsafe {
+            self.rowSurfaces = pointerAddress(allocate(usize.From(wanted), 8))
+            self.rowExtras = pointerAddress(allocate(usize.From(wanted), 8))
+            self.rowStamps = pointerAddress(allocate(usize.From(wanted), 8))
+            if self.rowSurfaces == 0 || self.rowExtras == 0 || self.rowStamps == 0 {
+                panic("out of memory")
+            }
+        }
+        self.cachedColumns = columns
+    }
+
+    fn cacheColumns(self) u64 {
+        self.cachedColumns
+    }
+
+    fn clearCache(&self) void {
+        self.frameValid = false
+        if self.rowSurfaces == 0 return
+        const capacity = self.rowCache.Capacity()
+        // SAFETY: the arrays hold capacity entries; each surface is released once.
+        unsafe {
+            var slot u64 = 0
+            while slot < capacity {
+                const surface = *(pointerFromAddress<**void>(self.rowSurfaces) + usize.From(slot))
+                if !isNull(surface) {
+                    surfaceFree(surface)
+                }
+                slot += 1
+            }
+            release(pointerFromAddress<*void>(self.rowSurfaces))
+            release(pointerFromAddress<*void>(self.rowExtras))
+            release(pointerFromAddress<*void>(self.rowStamps))
+        }
+        self.rowSurfaces = 0
+        self.rowExtras = 0
+        self.rowStamps = 0
+        self.rowCache = vt.NewRowStore(0, 0)
+    }
+
+    // Forgets every drawn line, after the font, the colours or the
+    // selection rules changed.
+    fn invalidate(&self) void {
+        self.clearCache()
+        self.Render()
+    }
+
+    fn selectionKey(self, line i64) u64 {
+        if !self.selected return 0
+        const shift = signed(self.terminal.ScrollbackLines())
+        const absolute = line + shift
+        const columns = i64.From(self.terminal.Columns())
+        var first i64 = -1
+        var last i64 = -1
+        var column i64 = 0
+        while column < columns {
+            if self.isSelected(absolute, column) {
+                if first < 0 {
+                    first = column
+                }
+                last = column
+            }
+            column += 1
+        }
+        if first < 0 return 0
+        (unsigned(first + 1) << 32) | unsigned(last + 1)
+    }
+
+    fn rowSurface(&self, line i64, palette colorSet) *void {
+        const cells = self.terminal.Line(line)
+        const hash = cells.Hash()
+        const extra = self.selectionKey(line)
+        const capacity = self.rowCache.Capacity()
+        var oldest u64 = 0
+        var oldestStamp u64 = 18446744073709551615
+        // SAFETY: the cache arrays hold capacity entries.
+        unsafe {
+            const surfaces = pointerFromAddress<**void>(self.rowSurfaces)
+            const extras = pointerFromAddress<*u64>(self.rowExtras)
+            const stamps = pointerFromAddress<*u64>(self.rowStamps)
+            var slot u64 = 0
+            while slot < capacity {
+                const surface = *(surfaces + usize.From(slot))
+                const at = usize.From(slot)
+                if !isNull(surface) && *(extras + at) == extra && self.rowCache.Matches(slot, cells, hash) {
+                    *(stamps + at) = self.stamp
+                    return surface
+                }
+                if isNull(surface) {
+                    oldest = slot
+                    oldestStamp = 0
+                }
+                if !isNull(surface) && *(stamps + at) < oldestStamp {
+                    oldest = slot
+                    oldestStamp = *(stamps + at)
+                }
+                slot += 1
+            }
+            const previous = *(surfaces + usize.From(oldest))
+            if !isNull(previous) {
+                surfaceFree(previous)
+            }
+            const fresh = recordingSurfaceNew(12288, nothing())
+            const context = cairoNew(fresh)
+            self.drawLine(context, cells, line, palette)
+            cairoFree(context)
+            *(surfaces + usize.From(oldest)) = fresh
+            *(extras + usize.From(oldest)) = extra
+            *(stamps + usize.From(oldest)) = self.stamp
+            self.rowCache.Store(oldest, cells, hash)
+            return fresh
+        }
+    }
+
+    fn drawLine(self, cairo *void, cells vt.Line, line i64, palette colorSet) void {
+        const columns = self.terminal.Columns()
+        const shift = signed(self.terminal.ScrollbackLines())
+        var column u32 = 0
+        while column < columns {
+            const cell = cells.Cell(column)
+            if cell.Spacer {
+                column += 1
+                continue
+            }
+            const chosen = self.isSelected(line + shift, i64.From(column))
+            if isPlain(cell) {
+                const start = column
+                var builder = text.NewBuilder()
+                while column < columns {
+                    const next = cells.Cell(column)
+                    if !isPlain(next) || next.Style != cell.Style || self.isSelected(line + shift, i64.From(column)) != chosen break
+                    discard builder.WriteCodePoint(if next.Code == 0 { 32 } else { u64.From(next.Code) })
+                    column += 1
+                }
+                const run = builder.Finish() else { return }
+                self.drawRun(cairo, palette, 0, start, column - start, run, cell.Style, chosen, false, true)
+                continue
+            }
+            const span u32 = if cell.Wide { 2 } else { 1 }
+            const glyph = if cell.Cluster != 0 { self.terminal.ClusterText(cell.Cluster) } else { codePoint(u64.From(cell.Code)) }
+            const gridded = span == 1 && cell.Cluster == 0
+            self.drawRun(cairo, palette, 0, column, span, glyph, cell.Style, chosen, false, gridded)
+            column += span
+        }
+    }
+
+    fn drawRun(
+        self,
+        cairo *void,
+        palette colorSet,
+        y i64,
+        column u32,
+        count u32,
+        value String,
+        styleId u64,
+        chosen bool,
+        cursor bool,
+        gridded bool
+    ) void {
+        const style = self.terminal.Style(styleId)
+        var foreground = self.terminal.Resolve(style.Foreground, palette.foreground)
+        var background = self.terminal.Resolve(style.Background, palette.background)
+        if style.Bold {
+            match style.Foreground {
+                Palette(index): {
+                    if index < 8 {
+                        foreground = self.terminal.PaletteColor(index + 8)
+                    }
+                }
+                _: {}
+            }
+        }
+        if style.Inverse != chosen {
+            const swap = foreground
+            foreground = background
+            background = swap
+        }
+        if cursor {
+            foreground = palette.background
+            background = palette.cursor
+        }
+        const x = self.padLeft + i64.From(column) * self.cellWidth
+        const width = i64.From(count) * self.cellWidth
+        if background != palette.background || cursor {
+            fillRect(cairo, rgbOf(background), real(x), real(y), real(width), real(self.cellHeight))
+        }
+        const color = rgbOf(foreground)
+        const alpha = if style.Dim { 0.6 } else { 1.0 }
+        if !style.Hidden && !text.IsEmpty(value) {
+            const font = if style.Bold && style.Italic { self.boldItalic } else { if style.Bold { self.bold } else { if style.Italic { self.italic } else { self.regular } } }
+            const native = glib.NewCText(value)
+            // SAFETY: the layout, font and text are alive for the call.
+            unsafe {
+                layoutSetFont(self.layout, font)
+                layoutSetText(self.layout, native.Pointer(), -1)
+                if gridded {
+                    layoutSetAttributes(self.layout, self.spacing)
+                }
+                if !gridded {
+                    layoutSetAttributes(self.layout, nothing())
+                }
+                setColor(cairo, color.red, color.green, color.blue, alpha)
+                moveTo(cairo, real(x), real(y) + self.textShift)
+                showLayout(cairo, self.layout)
+            }
+        }
+        const decoration = rgbOf(self.terminal.Resolve(style.Decoration, foreground))
+        const under = real(y + self.baseline) + 2.0
+        const left = real(x)
+        const right = real(x + width)
+        match style.Underline {
+            None: {}
+            Single: line(cairo, decoration, left, right, under, 1.0)
+            Double: {
+                line(cairo, decoration, left, right, under, 1.0)
+                line(cairo, decoration, left, right, under + 2.0, 1.0)
+            }
+            Curly: curl(cairo, decoration, left, right, under + 1.0)
+            Dotted: dashed(cairo, decoration, left, right, under, 1.0)
+            Dashed: dashed(cairo, decoration, left, right, under, 3.0)
+        }
+        if style.Strike {
+            line(cairo, color, left, right, real(y) + real(self.cellHeight) / 2.0, 1.0)
+        }
+        if style.Overline {
+            line(cairo, color, left, right, real(y) + 0.5, 1.0)
+        }
+    }
+
+    fn drawCursor(self, cairo *void, palette colorSet) void {
+        if self.offset > 0 || !self.terminal.CursorVisible() return
+        if self.focused && self.terminal.CursorBlinks() && !self.blinkOn return
+        const row = self.terminal.CursorRow()
+        const column = self.terminal.CursorColumn()
+        const cell = self.terminal.CellAt(i64.From(row), column)
+        const x = self.padLeft + i64.From(column) * self.cellWidth
+        const y = self.padTop + i64.From(row) * self.cellHeight
+        const span i64 = if cell.Wide { 2 } else { 1 }
+        const color = rgbOf(palette.cursor)
+        if !self.focused {
+            // SAFETY: the cairo context is alive while the frame is drawn.
+            unsafe {
+                setColor(cairo, color.red, color.green, color.blue, 1.0)
+                setLineWidth(cairo, 1.0)
+                rectangle(cairo, real(x) + 0.5, real(y) + 0.5, real(span * self.cellWidth) - 1.0, real(self.cellHeight) - 1.0)
+                stroke(cairo)
+            }
+            return
+        }
+        match self.terminal.CursorShape() {
+            Block: {
+                const glyph = if cell.Cluster != 0 { self.terminal.ClusterText(cell.Cluster) } else { if cell.Code == 0 { "" } else { codePoint(u64.From(cell.Code)) } }
+                self.drawRun(cairo, palette, y, column, if cell.Wide { 2 } else { 1 }, glyph, cell.Style, false, true, !cell.Wide && cell.Cluster == 0)
+            }
+            Underline: fillRect(cairo, color, real(x), real(y + self.cellHeight) - 2.0, real(span * self.cellWidth), 2.0)
+            Bar: fillRect(cairo, color, real(x), real(y), 2.0, real(self.cellHeight))
+        }
+    }
+}
+
+struct colorSet {
+    foreground u32
+    background u32
+    cursor u32
+}
+
+fn isPlain(cell vt.Cell) bool {
+    !cell.Wide && cell.Cluster == 0 && cell.Code < 127
+}
+
+fn fillRect(cairo *void, color rgb, x f64, y f64, width f64, height f64) void {
+    // SAFETY: the cairo context is alive while the frame is drawn.
+    unsafe {
+        setColor(cairo, color.red, color.green, color.blue, 1.0)
+        rectangle(cairo, x, y, width, height)
+        fill(cairo)
+    }
+}
+
+fn line(cairo *void, color rgb, left f64, right f64, y f64, width f64) void {
+    // SAFETY: the cairo context is alive while the frame is drawn.
+    unsafe {
+        setColor(cairo, color.red, color.green, color.blue, 1.0)
+        setLineWidth(cairo, width)
+        moveTo(cairo, left, y + 0.5)
+        lineTo(cairo, right, y + 0.5)
+        stroke(cairo)
+    }
+}
+
+fn dashed(cairo *void, color rgb, left f64, right f64, y f64, length f64) void {
+    var dashes [1]f64 = [length]
+    // SAFETY: the dash array lives for the call; the dash is cleared afterwards.
+    unsafe {
+        setDash(cairo, addressOf(dashes[0]), 1, 0.0)
+    }
+    line(cairo, color, left, right, y, 1.0)
+    // SAFETY: a zero count clears the dash pattern.
+    unsafe {
+        setDash(cairo, null<*const f64>(), 0, 0.0)
+    }
+}
+
+fn curl(cairo *void, color rgb, left f64, right f64, y f64) void {
+    // SAFETY: the cairo context is alive while the frame is drawn.
+    unsafe {
+        setColor(cairo, color.red, color.green, color.blue, 1.0)
+        setLineWidth(cairo, 1.0)
+        moveTo(cairo, left, y)
+        var x = left
+        var up = true
+        while x < right {
+            const peak = if up { y - 1.5 } else { y + 1.5 }
+            curveTo(cairo, x + 1.0, peak, x + 2.0, peak, x + 3.0, y)
+            x += 3.0
+            up = !up
+        }
+        stroke(cairo)
+    }
+}

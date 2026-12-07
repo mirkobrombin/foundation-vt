@@ -1,0 +1,373 @@
+package vt.gtk
+
+import std.text
+import vt
+import sit.glib
+
+struct cellPoint {
+    line i64
+    column i64
+}
+
+methods TerminalView {
+    fn key(&self, keyval u32, modifiers u64) void {
+        const shift = (modifiers & 1) != 0
+        const control = (modifiers & 2) != 0
+        const alt = (modifiers & 4) != 0
+        const super = (modifiers & 8) != 0
+        if control && shift && (keyval == 67 || keyval == 99) {
+            self.Copy()
+            return
+        }
+        if control && shift && (keyval == 86 || keyval == 118) {
+            self.Paste()
+            return
+        }
+        if shift && keyval == 65379 {
+            self.requestPaste(true)
+            return
+        }
+        if shift && !control && (keyval == 65365 || keyval == 65366) {
+            const page = u64.From(self.terminal.Rows())
+            if keyval == 65365 {
+                self.SetScrollOffset(self.offset + page)
+                return
+            }
+            self.SetScrollOffset(if self.offset > page { self.offset - page } else { 0 })
+            return
+        }
+        const mapped = keyFor(keyval)
+        const held = vt.Modifiers { Shift = shift Alt = alt Control = control Super = super }
+        match mapped {
+            Some(found): {
+                self.send(self.terminal.EncodeKey(found, held))
+            }
+            None: {
+                var code u32 = 0
+                // SAFETY: the conversion only reads its argument.
+                unsafe {
+                    code = keyvalToUnicode(keyval)
+                }
+                if code == 0 return
+                self.send(self.terminal.EncodeKey(.Character(code), held))
+            }
+        }
+    }
+
+    fn send(&self, value String) void {
+        if text.IsEmpty(value) return
+        if self.selected {
+            self.selected = false
+            self.selectionChanged = true
+        }
+        self.offset = 0
+        self.blinkOn = true
+        self.Write(value)
+        self.Render()
+    }
+
+    fn cellAt(self, x i64, y i64) cellPoint {
+        var column = (x - self.padLeft) / self.cellWidth
+        var row = (y - self.padTop) / self.cellHeight
+        const columns = i64.From(self.terminal.Columns())
+        const rows = i64.From(self.terminal.Rows())
+        if x < self.padLeft {
+            column = 0
+        }
+        if y < self.padTop {
+            row = 0
+        }
+        if column >= columns {
+            column = columns - 1
+        }
+        if row >= rows {
+            row = rows - 1
+        }
+        cellPoint { line = row - signed(self.offset) column = column }
+    }
+
+    fn mouse(&self, kind u64, event pointerEvent) void {
+        const at = self.cellAt(event.x, event.y)
+        const tracking = self.terminal.MouseTracking()
+        var reporting = !event.shift
+        match tracking {
+            Off: {
+                reporting = false
+            }
+            _: {}
+        }
+        if reporting && self.offset == 0 && at.line >= 0 {
+            const motionKind = if kind == pressed() { vt.MouseAction.Press } else { if kind == released() { vt.MouseAction.Release } else { vt.MouseAction.Motion } }
+            var button = buttonOf(event.button)
+            if kind == moved() {
+                button = buttonOf(self.pressedButton)
+            }
+            if kind == pressed() {
+                self.pressedButton = event.button
+            }
+            if kind == released() {
+                self.pressedButton = 0
+            }
+            const held = vt.Modifiers { Shift = event.shift Alt = event.alt Control = event.control Super = event.super }
+            const report = self.terminal.EncodeMouse(
+                motionKind,
+                button,
+                low32(unsigned(at.column)),
+                low32(unsigned(at.line)),
+                low32(unsigned(event.x - self.padLeft)),
+                low32(unsigned(event.y - self.padTop)),
+                held
+            )
+            self.Write(report)
+            return
+        }
+        const shift = signed(self.terminal.ScrollbackLines())
+        const line = at.line + shift
+        if kind == pressed() {
+            if event.button == 2 {
+                self.requestPaste(true)
+                return
+            }
+            if event.button != 1 return
+            self.pressedButton = 1
+            if event.control {
+                self.openLink(at)
+            }
+            if event.count == 2 {
+                self.selectWord(at, shift)
+                return
+            }
+            if event.count >= 3 {
+                self.anchorLine = line
+                self.anchorColumn = 0
+                self.headLine = line
+                self.headColumn = i64.From(self.terminal.Columns()) - 1
+                self.selected = true
+                self.block = false
+                self.selectionChanged = true
+                self.Render()
+                return
+            }
+            self.anchorLine = line
+            self.anchorColumn = at.column
+            self.headLine = line
+            self.headColumn = at.column
+            self.block = event.alt
+            self.selecting = true
+            if self.selected {
+                self.selected = false
+                self.selectionChanged = true
+                self.Render()
+            }
+            return
+        }
+        if kind == moved() {
+            if !self.selecting return
+            if line == self.headLine && at.column == self.headColumn return
+            self.headLine = line
+            self.headColumn = at.column
+            self.selected = true
+            self.Render()
+            return
+        }
+        self.pressedButton = 0
+        if self.selecting {
+            self.selecting = false
+            if self.selected {
+                self.selectionChanged = true
+                self.publishPrimary()
+            }
+        }
+    }
+
+    fn openLink(&self, at cellPoint) void {
+        const cell = self.terminal.CellAt(at.line, low32(unsigned(at.column)))
+        const style = self.terminal.Style(cell.Style)
+        if style.Link == 0 return
+        self.link = self.terminal.LinkTarget(style.Link)
+        self.linkClicked = true
+    }
+
+    fn selectWord(&self, at cellPoint, shift i64) void {
+        const row = self.terminal.Line(at.line)
+        const columns = i64.From(row.Columns())
+        if at.column >= columns return
+        if !isWordCell(row.Cell(low32(unsigned(at.column)))) return
+        var first = at.column
+        while first > 0 && isWordCell(row.Cell(low32(unsigned(first - 1)))) {
+            first -= 1
+        }
+        var last = at.column
+        while last + 1 < columns && isWordCell(row.Cell(low32(unsigned(last + 1)))) {
+            last += 1
+        }
+        self.anchorLine = at.line + shift
+        self.anchorColumn = first
+        self.headLine = at.line + shift
+        self.headColumn = last
+        self.selected = true
+        self.block = false
+        self.selectionChanged = true
+        self.publishPrimary()
+        self.Render()
+    }
+
+    fn publishPrimary(self) void {
+        const value = glib.NewCText(self.SelectedText())
+        // SAFETY: the widget is alive and the text outlives the call.
+        unsafe {
+            clipboardSetText(widgetPrimary(self.native), value.Pointer())
+        }
+    }
+
+    fn selectionRange(self) selectionBounds {
+        const shift = signed(self.terminal.ScrollbackLines())
+        var startLine = self.anchorLine
+        var startColumn = self.anchorColumn
+        var endLine = self.headLine
+        var endColumn = self.headColumn
+        if endLine < startLine || (endLine == startLine && endColumn < startColumn) {
+            startLine = self.headLine
+            startColumn = self.headColumn
+            endLine = self.anchorLine
+            endColumn = self.anchorColumn
+        }
+        if self.block && endColumn < startColumn {
+            const swap = startColumn
+            startColumn = endColumn
+            endColumn = swap
+        }
+        selectionBounds {
+            from = vt.Position { Line = startLine - shift Column = low32(unsigned(startColumn)) }
+            to = vt.Position { Line = endLine - shift Column = low32(unsigned(endColumn)) }
+        }
+    }
+
+    fn isSelected(self, line i64, column i64) bool {
+        if !self.selected return false
+        var startLine = self.anchorLine
+        var startColumn = self.anchorColumn
+        var endLine = self.headLine
+        var endColumn = self.headColumn
+        if endLine < startLine || (endLine == startLine && endColumn < startColumn) {
+            startLine = self.headLine
+            startColumn = self.headColumn
+            endLine = self.anchorLine
+            endColumn = self.anchorColumn
+        }
+        if line < startLine || line > endLine return false
+        if self.block {
+            const low = if startColumn < endColumn { startColumn } else { endColumn }
+            const high = if startColumn < endColumn { endColumn } else { startColumn }
+            return column >= low && column <= high
+        }
+        if line == startLine && column < startColumn return false
+        if line == endLine && column > endColumn return false
+        true
+    }
+
+    fn wheel(&self, payload u64) void {
+        const amount = signedOf(payload & 2147483647) - 1073741824
+        const modifiers = payload >> 32
+        const tracking = self.terminal.MouseTracking()
+        var reporting = (modifiers & 1) == 0
+        match tracking {
+            Off: {
+                reporting = false
+            }
+            _: {}
+        }
+        if reporting && amount != 0 {
+            const button = if amount < 0 { vt.MouseButton.WheelUp } else { vt.MouseButton.WheelDown }
+            const held = vt.Modifiers { Shift = false Alt = (modifiers & 4) != 0 Control = (modifiers & 2) != 0 Super = false }
+            self.Write(self.terminal.EncodeMouse(.Press, button, 0, 0, 0, 0, held))
+            return
+        }
+        const total = self.scrollRest + amount
+        const lines = total / 34
+        self.scrollRest = total - lines * 34
+        if lines == 0 return
+        if self.terminal.WheelSendsArrows() {
+            const key = if lines < 0 { vt.Key.Up } else { vt.Key.Down }
+            var count i64 = if lines < 0 { 0 - lines } else { lines }
+            const plain = vt.Modifiers { Shift = false Alt = false Control = false Super = false }
+            while count > 0 {
+                self.Write(self.terminal.EncodeKey(key, plain))
+                count -= 1
+            }
+            return
+        }
+        if lines < 0 {
+            self.SetScrollOffset(self.offset + unsigned(0 - lines))
+            return
+        }
+        const down = unsigned(lines)
+        self.SetScrollOffset(if self.offset > down { self.offset - down } else { 0 })
+    }
+
+    fn requestPaste(self, primary bool) void {
+        // SAFETY: the paste callback lives as long as the view.
+        unsafe {
+            const source = if primary { widgetPrimary(self.native) } else { widgetClipboard(self.native) }
+            clipboardReadText(
+                source,
+                nothing(),
+                pointerFromAddress<extern c fn(*void, *void, *void) void>(self.pasteFunction),
+                pointerFromAddress<*void>(self.pasteData)
+            )
+        }
+    }
+}
+
+fn isWordCell(cell vt.Cell) bool {
+    if cell.Spacer || cell.Wide || cell.Cluster != 0 return true
+    const code = cell.Code
+    if code == 0 || code == 32 return false
+    if code > 127 return true
+    if code >= 48 && code <= 57 return true
+    if code >= 65 && code <= 90 return true
+    if code >= 97 && code <= 122 return true
+    code == 45 || code == 95 || code == 46 || code == 47 || code == 126 || code == 43 || code == 58 || code == 64 || code == 37 || code == 61 || code == 63 || code == 38 || code == 35
+}
+
+fn buttonOf(button u64) vt.MouseButton {
+    if button == 1 return .Left
+    if button == 2 return .Middle
+    if button == 3 return .Right
+    .None
+}
+
+fn keyFor(keyval u32) Option<vt.Key> {
+    if keyval == 65293 return .Some(.Enter)
+    if keyval == 65421 return .Some(.KeypadEnter)
+    if keyval == 65289 || keyval == 65056 return .Some(.Tab)
+    if keyval == 65288 return .Some(.Backspace)
+    if keyval == 65307 return .Some(.Escape)
+    if keyval == 65362 || keyval == 65431 return .Some(.Up)
+    if keyval == 65364 || keyval == 65433 return .Some(.Down)
+    if keyval == 65361 || keyval == 65430 return .Some(.Left)
+    if keyval == 65363 || keyval == 65432 return .Some(.Right)
+    if keyval == 65360 || keyval == 65429 return .Some(.Home)
+    if keyval == 65367 || keyval == 65436 return .Some(.End)
+    if keyval == 65365 || keyval == 65434 return .Some(.PageUp)
+    if keyval == 65366 || keyval == 65435 return .Some(.PageDown)
+    if keyval == 65379 || keyval == 65438 return .Some(.Insert)
+    if keyval == 65535 || keyval == 65439 return .Some(.Delete)
+    if keyval >= 65470 && keyval <= 65505 {
+        return .Some(.Function(low8(u64.From(keyval - 65469))))
+    }
+    if keyval >= 65456 && keyval <= 65465 {
+        return .Some(.KeypadDigit(low8(u64.From(keyval - 65456))))
+    }
+    if keyval == 65451 return .Some(.KeypadPlus)
+    if keyval == 65453 return .Some(.KeypadMinus)
+    if keyval == 65450 return .Some(.KeypadMultiply)
+    if keyval == 65455 return .Some(.KeypadDivide)
+    if keyval == 65454 return .Some(.KeypadPoint)
+    .None
+}
+
+fn low8(value u64) u8 {
+    const converted = u8.From(value & 255) else { return 0 }
+    converted
+}

@@ -1,0 +1,426 @@
+package vt
+
+import std.bytes
+
+methods Terminal {
+    // Reads what the program wrote.
+    fn Feed(&self, data bytes.Bytes) void {
+        const size = data.Len() else { return }
+        if size == 0 return
+        const copy = newWords((size + 7) / 8)
+        // SAFETY: the copy holds at least size bytes and is freed when it goes out of scope.
+        unsafe {
+            const target = pointerCast<*u8>(copy.address)
+            const copied = data.CopyToRaw(target, size)
+            match copied {
+                Ok: {}
+                Err(error): {
+                    discard error
+                    return
+                }
+            }
+            self.FeedPointer(pointerCast<*const u8>(target), size)
+        }
+    }
+
+    // Reads what the program wrote, as text.
+    fn FeedText(&self, value String) void {
+        self.Feed(bytes.FromText(value))
+    }
+
+    // Reads `length` bytes the program wrote, starting at `address`.
+    fn FeedPointer(&self, address *const u8, length u64) void {
+        var at u64 = 0
+        while at < length {
+            var value u64 = 0
+            // SAFETY: the caller hands over `length` readable bytes at `address`.
+            unsafe {
+                value = u64.From(*(address + usize.From(at)))
+            }
+            if value >= 32 && value < 127 && self.plainGround() {
+                var end = at + 1
+                while end < length {
+                    var next u64 = 0
+                    // SAFETY: end is below length.
+                    unsafe {
+                        next = u64.From(*(address + usize.From(end)))
+                    }
+                    if next < 32 || next >= 127 break
+                    end += 1
+                }
+                self.printRun(address, at, end)
+                at = end
+                continue
+            }
+            if value >= 194 && value < 245 && self.plainGround() {
+                const used = self.printEncoded(address, at, length)
+                if used > 0 {
+                    at += used
+                    continue
+                }
+            }
+            self.step(value)
+            at += 1
+        }
+    }
+
+    fn printEncoded(&self, address *const u8, at u64, length u64) u64 {
+        var lead u64 = 0
+        // SAFETY: at is below length.
+        unsafe {
+            lead = u64.From(*(address + usize.From(at)))
+        }
+        const size u64 = if lead >= 240 { 4 } else { if lead >= 224 { 3 } else { 2 } }
+        if at + size > length return 0
+        var code = if size == 4 { lead & 7 } else { if size == 3 { lead & 15 } else { lead & 31 } }
+        var part u64 = 1
+        while part < size {
+            var next u64 = 0
+            // SAFETY: at + part is below length, checked above.
+            unsafe {
+                next = u64.From(*(address + usize.From(at + part)))
+            }
+            if next < 128 || next >= 192 return 0
+            code = (code << 6) | (next & 63)
+            part += 1
+        }
+        if size == 3 && (code < 2048 || (code >= 55296 && code < 57344)) return 0
+        if size == 4 && (code < 65536 || code > 1114111) return 0
+        self.print(code)
+        size
+    }
+
+    fn plainGround(self) bool {
+        match self.state {
+            Ground: {}
+            _: {
+                return false
+            }
+        }
+        if self.utf8Left > 0 || self.stringEscape || self.insert || !self.autowrap return false
+        const charset = if self.shifted { self.g1 } else { self.g0 }
+        charset == 0
+    }
+
+    fn step(&self, value u64) void {
+        if value == 24 || value == 26 {
+            self.state = .Ground
+            return
+        }
+        if value == 27 {
+            if self.inString() {
+                self.stringEscape = true
+                return
+            }
+            self.enterEscape()
+            return
+        }
+        if self.stringEscape {
+            self.stringEscape = false
+            self.endString()
+            if value == 92 return
+            self.enterEscape()
+            self.step(value)
+            return
+        }
+        match self.state {
+            Ground: self.ground(value)
+            Escape: self.escape(value)
+            EscapeIntermediate: self.escapeIntermediate(value)
+            CsiEntry: self.csiEntry(value)
+            CsiParam: self.csiParam(value)
+            CsiIntermediate: self.csiIntermediate(value)
+            CsiIgnore: self.csiIgnore(value)
+            DcsEntry: self.dcsEntry(value)
+            DcsParam: self.dcsParam(value)
+            DcsIntermediate: self.dcsIntermediate(value)
+            DcsPassthrough: self.dcsPassthrough(value)
+            DcsIgnore: {}
+            OscString: self.oscString(value)
+            IgnoredString: {}
+        }
+    }
+
+    fn inString(self) bool {
+        match self.state {
+            OscString: true
+            DcsPassthrough: true
+            DcsIgnore: true
+            IgnoredString: true
+            _: false
+        }
+    }
+
+    fn endString(&self) void {
+        match self.state {
+            OscString: self.oscDispatch()
+            DcsPassthrough: self.dcsDispatch()
+            _: {}
+        }
+        self.state = .Ground
+    }
+
+    fn enterEscape(&self) void {
+        self.state = .Escape
+        self.intermediates = 0
+        self.utf8Left = 0
+    }
+
+    fn clearParams(&self) void {
+        self.paramCount = 0
+        self.haveParam = false
+        self.marker = 0
+        self.intermediates = 0
+        self.params.Fill(0, self.params.count, 0)
+        self.colons.Fill(0, self.colons.count, 0)
+    }
+
+    fn ground(&self, value u64) void {
+        if self.utf8Left > 0 {
+            if value >= 128 && value < 192 {
+                self.utf8 = (self.utf8 << 6) | (value & 63)
+                self.utf8Left -= 1
+                if self.utf8Left == 0 {
+                    self.print(self.utf8)
+                }
+                return
+            }
+            self.utf8Left = 0
+            self.print(65533)
+        }
+        if value < 32 {
+            self.execute(value)
+            return
+        }
+        if value == 127 return
+        if value < 128 {
+            self.print(value)
+            return
+        }
+        if value >= 240 && value < 248 {
+            self.utf8 = value & 7
+            self.utf8Left = 3
+            return
+        }
+        if value >= 224 && value < 240 {
+            self.utf8 = value & 15
+            self.utf8Left = 2
+            return
+        }
+        if value >= 194 && value < 224 {
+            self.utf8 = value & 31
+            self.utf8Left = 1
+            return
+        }
+        self.print(65533)
+    }
+
+    fn escape(&self, value u64) void {
+        if value < 32 {
+            self.execute(value)
+            return
+        }
+        if value >= 32 && value < 48 {
+            self.intermediates = (self.intermediates << 8) | value
+            self.state = .EscapeIntermediate
+            return
+        }
+        if value == 91 {
+            self.clearParams()
+            self.state = .CsiEntry
+            return
+        }
+        if value == 93 {
+            self.osc.Clear()
+            self.state = .OscString
+            return
+        }
+        if value == 80 {
+            self.clearParams()
+            self.state = .DcsEntry
+            return
+        }
+        if value == 88 || value == 94 || value == 95 {
+            self.state = .IgnoredString
+            return
+        }
+        self.state = .Ground
+        self.escapeDispatch(value)
+    }
+
+    fn escapeIntermediate(&self, value u64) void {
+        if value < 32 {
+            self.execute(value)
+            return
+        }
+        if value < 48 {
+            self.intermediates = (self.intermediates << 8) | value
+            return
+        }
+        self.state = .Ground
+        if value < 127 {
+            self.escapeDispatch(value)
+        }
+    }
+
+    fn collectParam(&self, value u64) bool {
+        if value >= 48 && value <= 57 {
+            if self.paramCount == 0 {
+                self.paramCount = 1
+            }
+            const at = self.paramCount - 1
+            const current = self.params.Get(at)
+            if current < 100000000 {
+                self.params.Set(at, current * 10 + value - 48)
+            }
+            self.haveParam = true
+            return true
+        }
+        if value == 59 || value == 58 {
+            if self.paramCount == 0 {
+                self.paramCount = 1
+            }
+            if value == 58 {
+                self.colons.Set(self.paramCount - 1, 1)
+            }
+            if self.paramCount < self.params.count {
+                self.paramCount += 1
+            }
+            return true
+        }
+        false
+    }
+
+    fn csiEntry(&self, value u64) void {
+        if value < 32 {
+            self.execute(value)
+            return
+        }
+        if value >= 60 && value <= 63 {
+            self.marker = value
+            self.state = .CsiParam
+            return
+        }
+        if self.collectParam(value) {
+            self.state = .CsiParam
+            return
+        }
+        self.csiParam(value)
+    }
+
+    fn csiParam(&self, value u64) void {
+        if value < 32 {
+            self.execute(value)
+            return
+        }
+        if self.collectParam(value) return
+        if value >= 60 && value <= 63 {
+            self.state = .CsiIgnore
+            return
+        }
+        if value < 48 {
+            self.intermediates = (self.intermediates << 8) | value
+            self.state = .CsiIntermediate
+            return
+        }
+        self.state = .Ground
+        if value >= 64 && value < 127 {
+            self.csiDispatch(value)
+        }
+    }
+
+    fn csiIntermediate(&self, value u64) void {
+        if value < 32 {
+            self.execute(value)
+            return
+        }
+        if value < 48 {
+            self.intermediates = (self.intermediates << 8) | value
+            return
+        }
+        if value < 64 {
+            self.state = .CsiIgnore
+            return
+        }
+        self.state = .Ground
+        if value < 127 {
+            self.csiDispatch(value)
+        }
+    }
+
+    fn csiIgnore(&self, value u64) void {
+        if value < 32 {
+            self.execute(value)
+            return
+        }
+        if value >= 64 && value < 127 {
+            self.state = .Ground
+        }
+    }
+
+    fn dcsEntry(&self, value u64) void {
+        if value < 32 return
+        if value >= 60 && value <= 63 {
+            self.marker = value
+            self.state = .DcsParam
+            return
+        }
+        if self.collectParam(value) {
+            self.state = .DcsParam
+            return
+        }
+        self.dcsParam(value)
+    }
+
+    fn dcsParam(&self, value u64) void {
+        if value < 32 return
+        if self.collectParam(value) return
+        if value < 48 {
+            self.intermediates = (self.intermediates << 8) | value
+            self.state = .DcsIntermediate
+            return
+        }
+        if value < 64 {
+            self.state = .DcsIgnore
+            return
+        }
+        self.dcsStart(value)
+    }
+
+    fn dcsIntermediate(&self, value u64) void {
+        if value < 32 return
+        if value < 48 {
+            self.intermediates = (self.intermediates << 8) | value
+            return
+        }
+        if value < 64 {
+            self.state = .DcsIgnore
+            return
+        }
+        self.dcsStart(value)
+    }
+
+    fn dcsStart(&self, value u64) void {
+        self.dcs.Clear()
+        self.intermediates = (self.intermediates << 8) | value
+        self.state = .DcsPassthrough
+    }
+
+    fn dcsPassthrough(&self, value u64) void {
+        if self.dcs.length < 65536 {
+            self.dcs.Push(value)
+        }
+    }
+
+    fn oscString(&self, value u64) void {
+        if value == 7 {
+            self.oscDispatch()
+            self.state = .Ground
+            return
+        }
+        if value < 32 return
+        if self.osc.length < 4194304 {
+            self.osc.Push(value)
+        }
+    }
+}

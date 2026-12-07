@@ -1,0 +1,47 @@
+format foundation.lock/v1
+root vt.gtk 0.1.0
+target linux
+native c vt_gtk - sha256:7a68742aa48a02017fa1f887a391c4f0799fe0304f28e253e7f5b17cb973c866
+package linux 0.2.7 sha256:148d0cd3b4b07b802fe93955e55e4fa3f1d8aa95d7cb7535a49e71759a92d84c path ../../foundation-linux
+package reals 0.1.4 sha256:ff4baa3e7e3e3c7e963f0d016fac9bfda77aea7fbc4105cd24ccb1773ed8786c registry foundation
+package singularity 0.1.0 sha256:b2389a5985cf21de1c0797324e0fab26a6a43dbbac2ecd056ed15fd1825a3f69 path ../../libsingularity/foundation/singularity
+package singularity.style 0.1.0 sha256:94a9509b5515b98a4dbdcab73d542e2f713aa2022d3e924a61ce1508f84edf24 path ../../libsingularity/src
+package sit.gdk 0.1.0 sha256:b65324c2fdae4eed8ed803c8f4ff310482b29439a51daff4cb530b5c1a1f60c1 path ../../sit/foundation/gdk
+package sit.gio 0.1.0 sha256:6d344f9976dbe8bbb82317f802b4e211b0b7481800a42d84c25cf90ca64d7689 path ../../sit/foundation/gio
+package sit.glib 0.1.0 sha256:c84f7e2956c0b51061e8281c90bdf506696ad6d5159c4a68ec655cef6f0894da path ../../sit/foundation/glib
+package sit.gobject 0.1.0 sha256:822527a22379d4538b5ca77e00111535a2882aac180af8046b6e529dd6b521f6 path ../../sit/foundation/gobject
+package sit.gtk 0.1.0 sha256:f47bbe31d8b2b604ba8205ff0f4ff53da10e2f7741b2e4589eb1b8465ea21d6f path ../../sit/foundation/gtk
+package sit.pango 0.1.0 sha256:ba20a4a8ad7ec63d94256e135d32ef7b5698bbf471ad3dc04fe473b525327815 path ../../sit/foundation/pango
+package texts 0.1.13 sha256:ab79182f14549ba1a68f6a2b6538d8a146d5d1ae2da0faaadceecc5fdee9231f registry foundation
+package vt 0.1.0 sha256:af2ca204435e9d914e1d60dad6bcee4f39e0dfce6cc7c556c18f615a4d719286 path ../vt
+edge linux texts
+edge singularity reals
+edge singularity singularity.style
+edge singularity sit.gdk
+edge singularity sit.gio
+edge singularity sit.glib
+edge singularity sit.gobject
+edge singularity sit.gtk
+edge singularity sit.pango
+edge singularity texts
+edge sit.gdk sit.gio
+edge sit.gdk sit.glib
+edge sit.gdk sit.gobject
+edge sit.gdk sit.pango
+edge sit.gio sit.glib
+edge sit.gio sit.gobject
+edge sit.gobject sit.glib
+edge sit.gtk sit.gdk
+edge sit.gtk sit.gio
+edge sit.gtk sit.glib
+edge sit.gtk sit.gobject
+edge sit.gtk sit.pango
+edge sit.pango sit.glib
+edge sit.pango sit.gobject
+edge vt.gtk linux
+edge vt.gtk singularity
+edge vt.gtk sit.gdk
+edge vt.gtk sit.glib
+edge vt.gtk sit.gobject
+edge vt.gtk sit.gtk
+edge vt.gtk vt

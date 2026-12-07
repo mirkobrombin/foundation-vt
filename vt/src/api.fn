@@ -1,0 +1,406 @@
+package vt
+
+import std.text
+
+// One cell as the display needs it.
+struct Cell {
+    // Holds the character, zero for an empty cell.
+    Code u32
+    // Identifies a character with combining marks, zero for none; read it
+    // with `Terminal.ClusterText`.
+    Cluster u32
+    // Tells that the character takes this cell and the next one.
+    Wide bool
+    // Tells that the cell is the right half of a wide character.
+    Spacer bool
+    // Identifies the style; read it with `Terminal.Style`.
+    Style u64
+}
+
+fn cellOf(raw u64) Cell {
+    const cluster = (raw & cellCluster()) != 0
+    Cell {
+        Code = if cluster { 0 } else { low32(cellCode(raw)) }
+        Cluster = if cluster { low32(cellCode(raw) + 1) } else { 0 }
+        Wide = (raw & cellWide()) != 0
+        Spacer = (raw & cellSpacer()) != 0
+        Style = cellStyle(raw)
+    }
+}
+
+// The cells of one line.
+struct Line {
+    cells words
+    // Tells that the line continues on the next one.
+    Wrapped bool
+
+    // Returns how many cells the line has.
+    fn Columns(self) u32 {
+        low32(self.cells.count)
+    }
+
+    // Returns one cell.
+    fn Cell(self, column u32) Cell {
+        const at = wide64(column)
+        if at >= self.cells.count return cellOf(0)
+        cellOf(self.cells.Get(at))
+    }
+
+    // Returns a number that changes whenever the content of the line
+    // changes, to cache what was drawn for it.
+    fn Hash(self) u64 {
+        var hash u64 = 14695981039346656037
+        var at u64 = 0
+        while at < self.cells.count {
+            hash = ((hash & 144115188075855871) << 7) | (hash >> 57)
+            hash = hash ^ self.cells.Get(at) ^ at
+            at += 1
+        }
+        hash
+    }
+
+    fn same(self, other words, from u64) bool {
+        if from + self.cells.count > other.count return false
+        var at u64 = 0
+        while at < self.cells.count {
+            if self.cells.Get(at) != other.Get(from + at) return false
+            at += 1
+        }
+        true
+    }
+
+    fn copyInto(self, &other words, from u64) void {
+        var at u64 = 0
+        while at < self.cells.count && from + at < other.count {
+            other.Set(from + at, self.cells.Get(at))
+            at += 1
+        }
+    }
+
+    // Tells whether a cell holds the same character and style as the one
+    // before it, so that both can be drawn together.
+    fn SameStyle(self, column u32) bool {
+        const at = wide64(column)
+        if at == 0 || at >= self.cells.count return false
+        cellStyle(self.cells.Get(at)) == cellStyle(self.cells.Get(at - 1))
+    }
+}
+
+methods Terminal {
+    // Returns the width in cells.
+    fn Columns(self) u32 {
+        low32(self.screen.columns)
+    }
+
+    // Returns the height in cells.
+    fn Rows(self) u32 {
+        low32(self.screen.rows)
+    }
+
+    // Returns how many lines the scrollback holds now.
+    fn ScrollbackLines(self) u64 {
+        if self.alternate return 0
+        self.lines.Len()
+    }
+
+    // Changes how many lines the scrollback keeps.
+    fn SetScrollbackLimit(&self, lines u32) void {
+        self.lines.SetLimit(wide64(lines))
+        self.changed(16)
+    }
+
+    // Returns the bytes the scrollback takes in memory.
+    fn ScrollbackBytes(self) u64 {
+        self.lines.Bytes()
+    }
+
+    // Returns the cell at a line and column. Line zero is the top of the
+    // screen; negative lines reach into the scrollback.
+    fn CellAt(self, line i64, column u32) Cell {
+        const at = wide64(column)
+        if at >= self.screen.columns return cellOf(0)
+        if line >= 0 {
+            const row = unsigned(line)
+            if row >= self.screen.rows return cellOf(0)
+            return cellOf(self.screen.Cell(row, at))
+        }
+        cellOf(self.historyCell(line, at))
+    }
+
+    fn historyCell(self, line i64, column u64) u64 {
+        if self.alternate return 0
+        const back = unsigned(0 - line)
+        const count = self.lines.Len()
+        if back > count return 0
+        var buffer = newWords(column + 1)
+        discard self.lines.Read(count - back, &buffer, column + 1)
+        buffer.Get(column)
+    }
+
+    // Returns a whole line for drawing.
+    fn Line(self, line i64) Line {
+        var cells = newWords(self.screen.columns)
+        const wrapped = self.loadWords(line, &cells)
+        Line { cells = cells Wrapped = wrapped }
+    }
+
+    // Returns the style with the given identifier.
+    fn Style(self, id u64) Style {
+        self.look.Look(id)
+    }
+
+    // Returns the text of a character with combining marks.
+    fn ClusterText(self, cluster u32) String {
+        if cluster == 0 return ""
+        var marks = newWords(16)
+        var count u64 = 0
+        var current = wide64(cluster - 1)
+        var base u64 = 0
+        var guard u64 = 0
+        while guard < 64 {
+            if current >= self.clusterCount break
+            const parent = self.clusters.Get(current * 2)
+            if count >= marks.count {
+                marks.Grow(marks.count * 2)
+            }
+            marks.Set(count, self.clusters.Get(current * 2 + 1))
+            count += 1
+            if parent < 1114112 {
+                base = parent
+                break
+            }
+            current = parent - 1114112
+            guard += 1
+        }
+        var builder = text.NewBuilder()
+        discard builder.WriteCodePoint(base)
+        while count > 0 {
+            count -= 1
+            discard builder.WriteCodePoint(marks.Get(count))
+        }
+        const done = builder.Finish() else { return "" }
+        done
+    }
+
+    // Returns the address a hyperlink points to.
+    fn LinkTarget(self, link u32) String {
+        self.links.Get(wide64(link))
+    }
+
+    // Returns the cursor line, counted from the top of the screen.
+    fn CursorRow(self) u32 {
+        low32(self.row)
+    }
+
+    // Returns the cursor column.
+    fn CursorColumn(self) u32 {
+        low32(self.column)
+    }
+
+    // Tells whether the program shows the cursor.
+    fn CursorVisible(self) bool {
+        self.cursorVisible
+    }
+
+    // Returns how the program wants the cursor drawn.
+    fn CursorShape(self) CursorShape {
+        self.shape
+    }
+
+    // Tells whether the program wants the cursor to blink.
+    fn CursorBlinks(self) bool {
+        self.blink
+    }
+
+    // Tells whether the alternate screen of full-screen programs is shown.
+    fn AlternateScreen(self) bool {
+        self.alternate
+    }
+
+    // Tells whether the screen colours are swapped.
+    fn ReverseVideo(self) bool {
+        self.reverse
+    }
+
+    // Tells whether the program asked to hold redraws until it finishes a
+    // frame.
+    fn Synchronized(self) bool {
+        self.synchronized
+    }
+
+    // Returns which mouse events the program wants.
+    fn MouseTracking(self) MouseTracking {
+        self.tracking
+    }
+
+    // Tells whether the wheel should scroll a full-screen program with
+    // arrow keys when it does not track the mouse.
+    fn WheelSendsArrows(self) bool {
+        self.alternate && self.alternateScroll
+    }
+
+    // Returns the window title the program set.
+    fn Title(self) String {
+        text.Copy(self.title)
+    }
+
+    // Returns the icon title the program set.
+    fn IconTitle(self) String {
+        text.Copy(self.iconTitle)
+    }
+
+    // Returns the working directory the shell announced, as a file URI.
+    fn CurrentDirectory(self) String {
+        text.Copy(self.directory)
+    }
+
+    // Returns the document the program announced, as a file URI.
+    fn CurrentFile(self) String {
+        text.Copy(self.file)
+    }
+
+    // Returns the text the program asked to put on the clipboard and the
+    // selections it named.
+    fn ClipboardText(self) String {
+        text.Copy(self.clipboard)
+    }
+
+    // Returns the clipboard selections the last request named, such as
+    // `c` or `p`.
+    fn ClipboardTargets(self) String {
+        text.Copy(self.clipboardTarget)
+    }
+
+    // Returns what must be written back to the program, and forgets it.
+    fn TakeReply(&self) String {
+        if self.reply.length == 0 return ""
+        const value = self.reply.Text()
+        self.reply.Clear()
+        value
+    }
+
+    // Returns what changed since the last call and forgets it.
+    fn TakeChanges(&self) Changes {
+        const bits = self.changes
+        const found = Changes {
+            Title = (bits & 1) != 0
+            Directory = (bits & 2) != 0
+            Bells = self.bells
+            Clipboard = (bits & 8) != 0
+            Contents = (bits & 16) != 0 || (bits & 128) != 0
+            Colors = (bits & 32) != 0
+            Reset = (bits & 64) != 0
+            Scrolled = self.scrolled
+        }
+        self.changes = 0
+        self.bells = 0
+        self.scrolled = 0
+        found
+    }
+
+    // Tells whether a screen line changed since `ClearDamage`.
+    fn LineDamaged(self, row u32) bool {
+        const at = wide64(row)
+        if at >= self.screen.rows return false
+        self.screen.dirty.Get(at) == 1
+    }
+
+    // Forgets which lines changed.
+    fn ClearDamage(&self) void {
+        self.screen.dirty.Fill(0, self.screen.rows, 0)
+    }
+
+    // Returns a palette entry as 0xRRGGBB.
+    fn PaletteColor(self, index u8) u32 {
+        low32(self.palette.Get(u64.From(index)))
+    }
+
+    // Returns the default text colour as 0xRRGGBB.
+    fn ForegroundColor(self) u32 {
+        low32(self.palette.Get(256))
+    }
+
+    // Returns the default background colour as 0xRRGGBB.
+    fn BackgroundColor(self) u32 {
+        low32(self.palette.Get(257))
+    }
+
+    // Returns the cursor colour as 0xRRGGBB.
+    fn CursorColor(self) u32 {
+        low32(self.palette.Get(258))
+    }
+
+    // Sets the default colours and the palette, as 0xRRGGBB values. An
+    // empty palette keeps the current one; otherwise up to 256 entries are
+    // taken in order.
+    fn SetColors(&self, foreground u32, background u32, cursor u32, palette [u32]) void {
+        self.palette.Set(256, wide64(foreground))
+        self.palette.Set(257, wide64(background))
+        self.palette.Set(258, wide64(cursor))
+        var index u64 = 0
+        for value in palette {
+            if index < 256 {
+                self.palette.Set(index, wide64(value))
+            }
+            index += 1
+        }
+        self.screen.TouchAll()
+        self.changed(32)
+    }
+
+    // Tells the terminal how many pixels a cell takes, for programs that
+    // ask.
+    fn SetCellSize(&self, width u32, height u32) void {
+        self.cellWidth = wide64(width)
+        self.cellHeight = wide64(height)
+    }
+
+    // Returns the colour a style colour shows as 0xRRGGBB, with `fallback`
+    // for the default.
+    fn Resolve(self, color Color, fallback u32) u32 {
+        match color {
+            Default: fallback
+            Palette(index): low32(self.palette.Get(u64.From(index)))
+            Rgb(value): value
+        }
+    }
+}
+
+// Keeps copies of drawn lines, so that a view can tell whether a line it
+// drew before still looks the same.
+struct RowStore {
+    cells words
+    hashes words
+    columns u64
+    capacity u64
+
+    // Returns how many lines the store keeps.
+    fn Capacity(self) u64 {
+        self.capacity
+    }
+
+    // Tells whether `slot` holds a copy of `line`, whose hash is `hash`.
+    fn Matches(self, slot u64, line Line, hash u64) bool {
+        if slot >= self.capacity || line.cells.count != self.columns return false
+        if self.hashes.Get(slot) != hash return false
+        line.same(self.cells, slot * self.columns)
+    }
+
+    // Keeps a copy of `line` in `slot`.
+    fn Store(&self, slot u64, line Line, hash u64) void {
+        if slot >= self.capacity || line.cells.count != self.columns return
+        const from = slot * self.columns
+        line.copyInto(&self.cells, from)
+        self.hashes.Set(slot, hash)
+    }
+}
+
+// Creates a store for `capacity` lines of `columns` cells.
+fn NewRowStore(capacity u64, columns u64) own RowStore {
+    own RowStore {
+        cells = newWords(if capacity * columns == 0 { 1 } else { capacity * columns })
+        hashes = newWords(if capacity == 0 { 1 } else { capacity })
+        columns = columns
+        capacity = capacity
+    }
+}

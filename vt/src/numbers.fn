@@ -1,0 +1,31 @@
+package vt
+
+fn low32(value u64) u32 {
+    const narrow = u32.From(value & 4294967295) else { return 0 }
+    narrow
+}
+
+fn low8(value u64) u8 {
+    const narrow = u8.From(value & 255) else { return 0 }
+    narrow
+}
+
+fn low16(value u64) u16 {
+    const narrow = u16.From(value & 65535) else { return 0 }
+    narrow
+}
+
+fn wide64(value u32) u64 {
+    u64.From(value)
+}
+
+fn signed(value u64) i64 {
+    const converted = i64.From(value) else { return 9223372036854775807 }
+    converted
+}
+
+fn unsigned(value i64) u64 {
+    if value < 0 return 0
+    const converted = u64.From(value) else { return 0 }
+    converted
+}

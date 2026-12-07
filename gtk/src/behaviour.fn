@@ -1,0 +1,480 @@
+package vt.gtk
+
+import std.bytes
+import std.text
+import linux
+import vt
+import sit.glib
+import sit.gobject
+import sit.gtk
+import singularity
+
+methods TerminalView {
+    fn connect(&self) void {
+        const emitter = self.emitter
+        const area = pointerAddress(self.native)
+        const slot = self.slot
+        const draw = cCallback<extern c fn(*void, *void, i32, i32, *void) void>(
+            fn(area *void, cairo *void, width i32, height i32) void capture(slot) {
+                discard area
+                discard width
+                discard height
+                // SAFETY: the slot lives as long as the view and holds a live surface or null.
+                unsafe {
+                    const frame = pointerFromAddress<**void>(slot)
+                    const surface = *frame
+                    if isNull(surface) return
+                    setSourceSurface(cairo, surface, 0.0, 0.0)
+                    paint(cairo)
+                }
+            },
+            userData = 5
+        )
+        const drawNative = $draw.IntoNative()
+        // SAFETY: the drawing area is alive and owns the callback from here on.
+        unsafe {
+            drawingAreaSetDrawFunc(self.native, drawNative.Function, drawNative.Data, drawNative.Destroy)
+        }
+        const drawMarker = cCallback<extern c fn(*void, *void, i32, i32, *void) void>(
+            fn(area *void, cairo *void, width i32, height i32) void capture(slot) {
+                discard area
+                discard width
+                discard height
+                // SAFETY: the slot lives as long as the view; entry 1 is the cursor and 2, 3 its place.
+                unsafe {
+                    const frame = pointerFromAddress<**void>(slot)
+                    const cursor = *(frame + 1)
+                    if isNull(cursor) return
+                    const place = pointerFromAddress<*u64>(slot)
+                    const left = f64.From(*(place + 2)) else { return }
+                    const top = f64.From(*(place + 3)) else { return }
+                    setSourceSurface(cairo, cursor, -left, -top)
+                    paint(cairo)
+                }
+            },
+            userData = 5
+        )
+        const markerNative = $drawMarker.IntoNative()
+        // SAFETY: the cursor area is alive and owns the callback from here on.
+        unsafe {
+            drawingAreaSetDrawFunc(self.marker, markerNative.Function, markerNative.Data, markerNative.Destroy)
+        }
+        const resize = cCallback<extern c fn(*void, i32, i32, *void) void>(
+            fn(instance *void, width i32, height i32) void capture(emitter, area) {
+                discard instance
+                const across = u64.From(width) else { return }
+                const down = u64.From(height) else { return }
+                post(emitter, area, message(resized(), (across & 16777215) | ((down & 16777215) << 24)))
+            },
+            userData = 4
+        )
+        const resizeNative = $resize.IntoNative()
+        discard gobject.Connect(self.native, "resize", pointerAddress(resizeNative.Function), resizeNative.Data, pointerAddress(resizeNative.Destroy))
+        var keys = nothing()
+        var context = nothing()
+        // SAFETY: the new controller and context are handed to the widget below.
+        unsafe {
+            keys = keyControllerNew()
+            context = imNew()
+            keySetIm(keys, context)
+            imSetClient(context, self.native)
+        }
+        self.im = context
+        const pressedKey = cCallback<extern c fn(*void, u32, u32, u32, *void) i32>(
+            fn(instance *void, keyval u32, keycode u32, state u32) i32 capture(emitter, area) {
+                discard instance
+                discard keycode
+                if isModifierKey(keyval) return 0
+                post(emitter, area, message(keyPressed(), u64.From(keyval) | (modifierBits(u64.From(state)) << 32)))
+                1
+            },
+            userData = 5
+        )
+        const pressedNative = $pressedKey.IntoNative()
+        discard gobject.Connect(keys, "key-pressed", pointerAddress(pressedNative.Function), pressedNative.Data, pointerAddress(pressedNative.Destroy))
+        const commit = cCallback<extern c fn(*void, *const u8, *void) void>(
+            fn(instance *void, value *const u8) void capture(emitter, area) {
+                discard instance
+                emitCodePoints(emitter, area, glib.TextFromPointer(value), typed())
+            },
+            userData = 3
+        )
+        const commitNative = $commit.IntoNative()
+        discard gobject.Connect(context, "commit", pointerAddress(commitNative.Function), commitNative.Data, pointerAddress(commitNative.Destroy))
+        var click = nothing()
+        var motion = nothing()
+        var wheel = nothing()
+        var focus = nothing()
+        // SAFETY: the new controllers are handed to the widget right after.
+        unsafe {
+            click = clickNew()
+            singleSetButton(click, 0)
+            motion = motionNew()
+            wheel = scrollNew(1)
+            focus = focusNew()
+        }
+        self.connectClick(click, "pressed", pressed())
+        self.connectClick(click, "released", released())
+        const moving = cCallback<extern c fn(*void, f64, f64, *void) void>(
+            fn(instance *void, x f64, y f64) void capture(emitter, area) {
+                var state u32 = 0
+                // SAFETY: GTK passes the live controller that emitted the signal.
+                unsafe {
+                    state = controllerState(instance)
+                }
+                post(emitter, area, message(moved(), pointer(x, y, 0, u64.From(state), 0)))
+            },
+            userData = 4
+        )
+        const movingNative = $moving.IntoNative()
+        discard gobject.Connect(motion, "motion", pointerAddress(movingNative.Function), movingNative.Data, pointerAddress(movingNative.Destroy))
+        const scrolling = cCallback<extern c fn(*void, f64, f64, *void) i32>(
+            fn(instance *void, dx f64, dy f64) i32 capture(emitter, area) {
+                discard dx
+                var state u32 = 0
+                // SAFETY: GTK passes the live controller that emitted the signal.
+                unsafe {
+                    state = controllerState(instance)
+                }
+                const amount = whole(dy * 100.0) + 1073741824
+                const encoded = u64.From(amount) else { return 1 }
+                post(emitter, area, message(scrolled(), (encoded & 2147483647) | (modifierBits(u64.From(state)) << 32)))
+                1
+            },
+            userData = 4
+        )
+        const scrollingNative = $scrolling.IntoNative()
+        discard gobject.Connect(wheel, "scroll", pointerAddress(scrollingNative.Function), scrollingNative.Data, pointerAddress(scrollingNative.Destroy))
+        self.connectFocus(focus, "enter", focusIn())
+        self.connectFocus(focus, "leave", focusOut())
+        // SAFETY: the widget takes ownership of each controller.
+        unsafe {
+            addController(self.native, keys)
+            addController(self.native, click)
+            addController(self.native, motion)
+            addController(self.native, wheel)
+            addController(self.native, focus)
+        }
+        const descriptor = self.control
+        const ready = cCallback<extern c fn(i32, u32, *void) i32>(
+            fn(fd i32, condition u32) i32 capture(emitter, area) {
+                discard fd
+                if (condition & 1) != 0 {
+                    post(emitter, area, message(readable(), 0))
+                    return 1
+                }
+                post(emitter, area, message(hangup(), 0))
+                0
+            },
+            userData = 3
+        )
+        const readyNative = $ready.IntoNative()
+        // SAFETY: GLib owns the callback until the source is removed.
+        unsafe {
+            self.watch = unixFdAdd(0, descriptor, 25, readyNative.Function, readyNative.Data, readyNative.Destroy)
+        }
+        const reading = cCallback<extern c fn(*void, *void, *void) void>(
+            fn(source *void, result *void) void capture(emitter, area) {
+                var value = nothing()
+                // SAFETY: GDK passes the clipboard and the result of the read it started.
+                unsafe {
+                    value = pointerCast<*void>(clipboardReadTextFinish(source, result, nothing()))
+                }
+                if isNull(value) return
+                var owned = ""
+                // SAFETY: GDK returned a newly allocated string that TextFromFull frees.
+                unsafe {
+                    owned = glib.TextFromFull(pointerCast<*u8>(value))
+                }
+                emitCodePoints(emitter, area, owned, pasted())
+                post(emitter, area, message(pasteEnd(), 0))
+            },
+            userData = 3
+        )
+        const readingNative = $reading.IntoNative()
+        self.pasteFunction = pointerAddress(readingNative.Function)
+        self.pasteData = pointerAddress(readingNative.Data)
+        self.pasteDestroy = pointerAddress(readingNative.Destroy)
+        const ticking = cCallback<extern c fn(*void, *void, *void) i32>(
+            fn(widget *void, clock *void) i32 capture(emitter, area) {
+                discard widget
+                discard clock
+                post(emitter, area, message(frameTick(), 0))
+                0
+            },
+            userData = 3
+        )
+        const tickingNative = $ticking.IntoNative()
+        self.tickFunction = pointerAddress(tickingNative.Function)
+        self.tickData = pointerAddress(tickingNative.Data)
+        self.tickDestroy = pointerAddress(tickingNative.Destroy)
+    }
+
+    fn updateBlink(&self) void {
+        const wanted = self.focused && self.terminal.CursorBlinks()
+        if wanted && self.blinker == 0 {
+            const emitter = self.emitter
+            const area = pointerAddress(self.native)
+            self.blinker = glib.TimeoutAddFull(
+                0,
+                600,
+                fn() bool capture(emitter, area) {
+                    post(emitter, area, message(blinkTick(), 0))
+                    true
+                }
+            )
+            return
+        }
+        if !wanted && self.blinker != 0 {
+            // SAFETY: the source id came from TimeoutAddFull.
+            unsafe {
+                discard sourceRemove(self.blinker)
+            }
+            self.blinker = 0
+            self.blinkOn = true
+        }
+    }
+
+    fn connectClick(self, gesture *void, signal String, kind u64) void {
+        const emitter = self.emitter
+        const area = pointerAddress(self.native)
+        const handler = cCallback<extern c fn(*void, i32, f64, f64, *void) void>(
+            fn(instance *void, count i32, x f64, y f64) void capture(emitter, kind, area) {
+                var button u32 = 0
+                var state u32 = 0
+                // SAFETY: GTK passes the live gesture that emitted the signal.
+                unsafe {
+                    button = singleCurrentButton(instance)
+                    state = controllerState(instance)
+                }
+                const presses = u64.From(count) else { return }
+                post(emitter, area, message(kind, pointer(x, y, u64.From(button), u64.From(state), if presses > 3 { 3 } else { presses })))
+            },
+            userData = 5
+        )
+        const native = $handler.IntoNative()
+        discard gobject.Connect(gesture, signal, pointerAddress(native.Function), native.Data, pointerAddress(native.Destroy))
+    }
+
+    fn connectFocus(self, controller *void, signal String, kind u64) void {
+        const emitter = self.emitter
+        const area = pointerAddress(self.native)
+        const handler = cCallback<extern c fn(*void, *void) void>(
+            fn(instance *void) void capture(emitter, kind, area) {
+                discard instance
+                post(emitter, area, message(kind, 0))
+            },
+            userData = 2
+        )
+        const native = $handler.IntoNative()
+        discard gobject.Connect(controller, signal, pointerAddress(native.Function), native.Data, pointerAddress(native.Destroy))
+    }
+
+    fn loadFonts(&self, description String) void {
+        const name = glib.NewCText(description)
+        // SAFETY: Pango copies the description; old ones are freed once replaced.
+        unsafe {
+            if !isNull(self.regular) {
+                fontFree(self.regular)
+                fontFree(self.bold)
+                fontFree(self.italic)
+                fontFree(self.boldItalic)
+            }
+            self.regular = fontFromString(name.Pointer())
+            self.bold = fontCopy(self.regular)
+            fontSetWeight(self.bold, 700)
+            self.italic = fontCopy(self.regular)
+            fontSetStyle(self.italic, 2)
+            self.boldItalic = fontCopy(self.bold)
+            fontSetStyle(self.boldItalic, 2)
+        }
+    }
+
+    fn useSpacing(&self, extra i64) void {
+        const amount = i32.From(extra) else {
+            return
+        }
+        // SAFETY: the list belongs to the view and replaces the previous one.
+        unsafe {
+            if !isNull(self.spacing) {
+                attrListUnref(self.spacing)
+            }
+            self.spacing = attrListNew()
+            attrListInsert(self.spacing, attrLetterSpacing(amount))
+        }
+    }
+
+    fn measure(&self) void {
+        const sample = glib.NewCText("MMMMMMMMMM")
+        var width i32 = 0
+        var height i32 = 0
+        var baseline i32 = 0
+        var units i32 = 0
+        var tall i32 = 0
+        // SAFETY: the layout and the font belong to the view.
+        unsafe {
+            layoutSetAttributes(self.layout, nothing())
+            layoutSetFont(self.layout, self.regular)
+            layoutSetText(self.layout, sample.Pointer(), -1)
+            layoutPixelSize(self.layout, addressOf(width), addressOf(height))
+            layoutSize(self.layout, addressOf(units), addressOf(tall))
+            baseline = layoutBaseline(self.layout)
+        }
+        discard width
+        discard tall
+        const advance = i64.From(units) / 10
+        self.cellWidth = (advance + 512) / 1024
+        self.cellHeight = i64.From(height)
+        self.useSpacing(self.cellWidth * 1024 - advance)
+        const ascent = i64.From(baseline)
+        self.baseline = (ascent + 1023) / 1024
+        self.textShift = real(self.baseline * 1024 - ascent) / 1024.0
+        if self.cellWidth < 1 {
+            self.cellWidth = 1
+        }
+        if self.cellHeight < 1 {
+            self.cellHeight = 1
+        }
+        self.terminal.SetCellSize(low32(unsigned(self.cellWidth)), low32(unsigned(self.cellHeight)))
+    }
+
+    fn fit(&self) void {
+        if self.width <= 0 || self.height <= 0 return
+        var columns = (self.width - self.padLeft - self.padRight) / self.cellWidth
+        var rows = (self.height - self.padTop - self.padBottom) / self.cellHeight
+        if columns < 2 {
+            columns = 2
+        }
+        if rows < 1 {
+            rows = 1
+        }
+        const across = low32(unsigned(columns))
+        const down = low32(unsigned(rows))
+        if across != self.terminal.Columns() || down != self.terminal.Rows() {
+            self.terminal.Resize(across, down)
+            self.resizedCells = true
+            linux.SetTerminalSize(
+                self.control,
+                low16(unsigned(columns)),
+                low16(unsigned(rows)),
+                low16(unsigned(self.width)),
+                low16(unsigned(self.height))
+            ) else {
+                self.Render()
+                return
+            }
+        }
+        self.Render()
+    }
+
+    fn readOutput(&self) void {
+        var total u64 = 0
+        while total < 4194304 {
+            var count isize = 0
+            // SAFETY: the buffer holds 65536 bytes and lives as long as the view.
+            unsafe {
+                count = syscall("read", self.control, self.buffer, 65536)
+            }
+            if count == -11 || count == -4 break
+            if count <= 0 {
+                self.childGone()
+                return
+            }
+            const size = u64.From(count) else { break }
+            // SAFETY: read filled size bytes of the buffer.
+            unsafe {
+                self.terminal.FeedPointer(pointerFromAddress<*const u8>(self.buffer), size)
+            }
+            total += size
+        }
+        self.afterOutput()
+    }
+
+    fn afterOutput(&self) void {
+        self.contentsChanged = true
+        self.Write(self.terminal.TakeReply())
+        const changes = self.terminal.TakeChanges()
+        if changes.Title {
+            self.titleChanged = true
+        }
+        if changes.Directory {
+            self.directoryChanged = true
+        }
+        if changes.Bells > 0 {
+            self.bell = true
+        }
+        if changes.Clipboard {
+            const value = glib.NewCText(self.terminal.ClipboardText())
+            // SAFETY: the widget is alive and the text outlives the call.
+            unsafe {
+                clipboardSetText(widgetClipboard(self.native), value.Pointer())
+            }
+        }
+        if self.offset > 0 && changes.Scrolled > 0 {
+            const limit = self.terminal.ScrollbackLines()
+            self.offset += changes.Scrolled
+            if self.offset > limit {
+                self.offset = limit
+            }
+        }
+        self.updateBlink()
+        if self.terminal.Synchronized() return
+        self.Render()
+    }
+
+    fn childGone(&self) void {
+        if self.exited return
+        self.exited = true
+        if self.watch != 0 {
+            // SAFETY: the source id came from g_unix_fd_add_full.
+            unsafe {
+                discard sourceRemove(self.watch)
+            }
+            self.watch = 0
+        }
+        const ended = linux.WaitFor(self.child) else {
+            return
+        }
+        self.status = ended.Code
+    }
+}
+
+fn isModifierKey(keyval u32) bool {
+    keyval >= 65505 && keyval <= 65518
+}
+
+fn emitCodePoints(emitter singularity.Emitter, area usize, value String, kind u64) void {
+    const raw = bytes.FromText(value)
+    const size = raw.Len() else { return }
+    var at u64 = 0
+    while at < size {
+        const lead = raw.At(at) else { return }
+        var length u64 = 1
+        var code = lead
+        if lead >= 240 {
+            length = 4
+            code = lead & 7
+        }
+        if lead >= 224 && lead < 240 {
+            length = 3
+            code = lead & 15
+        }
+        if lead >= 192 && lead < 224 {
+            length = 2
+            code = lead & 31
+        }
+        var part u64 = 1
+        while part < length && at + part < size {
+            const next = raw.At(at + part) else { return }
+            code = (code << 6) | (next & 63)
+            part += 1
+        }
+        post(emitter, area, message(kind, code))
+        at += length
+    }
+}
+
+fn low16(value u64) u16 {
+    const converted = u16.From(value & 65535) else { return 0 }
+    converted
+}

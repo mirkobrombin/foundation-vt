@@ -1,0 +1,111 @@
+package vt
+
+extern c fn allocateNative(count usize, size usize) *void as calloc
+extern c fn resizeNative(memory *void, size usize) *void as realloc
+extern c fn releaseNative(memory *void) void as free
+
+struct words {
+    address *u64
+    count u64
+
+    fn drop(&self) void {
+        // SAFETY: the address came from calloc or realloc and only this drop frees it.
+        unsafe {
+            releaseNative(pointerCast<*void>(self.address))
+        }
+    }
+
+    fn Get(self, index u64) u64 {
+        if index >= self.count {
+            panic("word index out of range")
+        }
+        // SAFETY: the index was checked against the element count.
+        unsafe {
+            return *(self.address + usize.From(index))
+        }
+    }
+
+    fn Set(&self, index u64, value u64) void {
+        if index >= self.count {
+            panic("word index out of range")
+        }
+        // SAFETY: the index was checked against the element count.
+        unsafe {
+            *(self.address + usize.From(index)) = value
+        }
+    }
+
+    fn Fill(&self, start u64, length u64, value u64) void {
+        if start + length > self.count {
+            panic("word range out of range")
+        }
+        var at = start
+        const end = start + length
+        // SAFETY: the whole range was checked against the element count.
+        unsafe {
+            while at < end {
+                *(self.address + usize.From(at)) = value
+                at += 1
+            }
+        }
+    }
+
+    fn Move(&self, from u64, to u64, length u64) void {
+        if from + length > self.count || to + length > self.count {
+            panic("word move out of range")
+        }
+        if length == 0 || from == to return
+        // SAFETY: both ranges were checked against the element count.
+        unsafe {
+            if to < from {
+                var at u64 = 0
+                while at < length {
+                    *(self.address + usize.From(to + at)) = *(self.address + usize.From(from + at))
+                    at += 1
+                }
+                return
+            }
+            var left = length
+            while left > 0 {
+                left -= 1
+                *(self.address + usize.From(to + left)) = *(self.address + usize.From(from + left))
+            }
+        }
+    }
+
+    fn Grow(&self, count u64) void {
+        if count <= self.count return
+        // SAFETY: realloc keeps the old words and the new tail is cleared below.
+        unsafe {
+            const bigger = pointerCast<*u64>(
+                resizeNative(pointerCast<*void>(self.address), usize.From(count * 8))
+            )
+            if isNull(bigger) {
+                panic("out of memory")
+            }
+            var at = self.count
+            while at < count {
+                *(bigger + usize.From(at)) = 0
+                at += 1
+            }
+            self.address = bigger
+        }
+        self.count = count
+    }
+
+    fn Bytes(self) u64 {
+        self.count * 8
+    }
+}
+
+fn newWords(count u64) words {
+    const wanted u64 = if count == 0 { 1 } else { count }
+    // SAFETY: calloc returns cleared memory for wanted words or null, refused below.
+    unsafe {
+        const address = pointerCast<*u64>(allocateNative(usize.From(wanted), 8))
+        if isNull(address) {
+            panic("out of memory")
+        }
+        return words { address = address count = count }
+    }
+}

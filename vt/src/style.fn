@@ -1,0 +1,227 @@
+package vt
+
+// How text is underlined.
+enum Underline {
+    None
+    Single
+    Double
+    Curly
+    Dotted
+    Dashed
+}
+
+// A colour as the terminal stores it: the default, a palette entry or an
+// exact RGB value.
+enum Color {
+    Default
+    Palette(u8)
+    Rgb(u32)
+}
+
+// The look of a cell.
+struct Style {
+    // Holds the text colour.
+    Foreground Color
+    // Holds the cell background.
+    Background Color
+    // Holds the underline colour; `Default` follows the text.
+    Decoration Color
+    // Draws heavier glyphs.
+    Bold bool
+    // Draws fainter glyphs.
+    Dim bool
+    // Draws slanted glyphs.
+    Italic bool
+    // Tells how the text is underlined.
+    Underline Underline
+    // Makes the text blink.
+    Blink bool
+    // Swaps text and background colours.
+    Inverse bool
+    // Hides the text.
+    Hidden bool
+    // Strikes the text through.
+    Strike bool
+    // Draws a line above the text.
+    Overline bool
+    // Identifies the hyperlink of the cell, zero for none.
+    Link u32
+}
+
+// Returns the style of text nobody has styled.
+fn PlainStyle() Style {
+    Style {
+        Foreground = .Default
+        Background = .Default
+        Decoration = .Default
+        Bold = false
+        Dim = false
+        Italic = false
+        Underline = .None
+        Blink = false
+        Inverse = false
+        Hidden = false
+        Strike = false
+        Overline = false
+        Link = 0
+    }
+}
+
+fn colorBits(color Color) u64 {
+    match color {
+        Default: 0
+        Palette(index): 16777216 + u64.From(index)
+        Rgb(value): 33554432 + u64.From(value & 16777215)
+    }
+}
+
+fn colorOf(bits u64) Color {
+    const kind = bits >> 24
+    if kind == 1 {
+        const index = u8.From(bits & 255) else { return .Default }
+        return .Palette(index)
+    }
+    if kind == 2 {
+        const value = u32.From(bits & 16777215) else { return .Default }
+        return .Rgb(value)
+    }
+    .Default
+}
+
+fn underlineBits(value Underline) u64 {
+    match value {
+        None: 0
+        Single: 1
+        Double: 2
+        Curly: 3
+        Dotted: 4
+        Dashed: 5
+    }
+}
+
+fn underlineOf(bits u64) Underline {
+    if bits == 1 return .Single
+    if bits == 2 return .Double
+    if bits == 3 return .Curly
+    if bits == 4 return .Dotted
+    if bits == 5 return .Dashed
+    .None
+}
+
+fn flag(value bool, bit u64) u64 {
+    const one u64 = 1
+    if value return one << bit
+    0
+}
+
+fn has(bits u64, bit u64) bool {
+    ((bits >> bit) & 1) == 1
+}
+
+fn packColors(style Style) u64 {
+    colorBits(style.Foreground) | (colorBits(style.Background) << 32)
+}
+
+fn packRest(style Style) u64 {
+    const flags = flag(style.Bold, 0) | flag(style.Dim, 1) | flag(style.Italic, 2) |
+        (underlineBits(style.Underline) << 3) | flag(style.Blink, 6) |
+        flag(style.Inverse, 7) | flag(style.Hidden, 8) | flag(style.Strike, 9) |
+        flag(style.Overline, 10)
+    colorBits(style.Decoration) | (flags << 32)
+}
+
+fn unpackStyle(colors u64, rest u64, link u64) Style {
+    const flags = rest >> 32
+    Style {
+        Foreground = colorOf(colors & 4294967295)
+        Background = colorOf(colors >> 32)
+        Decoration = colorOf(rest & 4294967295)
+        Bold = has(flags, 0)
+        Dim = has(flags, 1)
+        Italic = has(flags, 2)
+        Underline = underlineOf((flags >> 3) & 7)
+        Blink = has(flags, 6)
+        Inverse = has(flags, 7)
+        Hidden = has(flags, 8)
+        Strike = has(flags, 9)
+        Overline = has(flags, 10)
+        Link = low32(link)
+    }
+}
+
+struct styles {
+    table words
+    index words
+    count u64
+
+    fn Intern(&self, style Style) u64 {
+        const colors = packColors(style)
+        const rest = packRest(style)
+        const link = u64.From(style.Link)
+        if colors == 0 && rest == 0 && link == 0 return 0
+        const mask = self.index.count - 1
+        var slot = mix(colors, rest, link) & mask
+        while true {
+            const found = self.index.Get(slot)
+            if found == 0 break
+            const at = found * 3
+            if self.table.Get(at) == colors && self.table.Get(at + 1) == rest &&
+                self.table.Get(at + 2) == link {
+                return found
+            }
+            slot = (slot + 1) & mask
+        }
+        self.count += 1
+        const id = self.count
+        if (id + 1) * 3 > self.table.count {
+            self.table.Grow(self.table.count * 2)
+        }
+        self.table.Set(id * 3, colors)
+        self.table.Set(id * 3 + 1, rest)
+        self.table.Set(id * 3 + 2, link)
+        self.index.Set(slot, id)
+        if self.count * 2 > self.index.count {
+            self.rehash()
+        }
+        id
+    }
+
+    fn rehash(&self) void {
+        const size = self.index.count * 2
+        var bigger = newWords(size)
+        var id u64 = 1
+        while id <= self.count {
+            const at = id * 3
+            var slot = mix(self.table.Get(at), self.table.Get(at + 1), self.table.Get(at + 2)) &
+                (size - 1)
+            while bigger.Get(slot) != 0 {
+                slot = (slot + 1) & (size - 1)
+            }
+            bigger.Set(slot, id)
+            id += 1
+        }
+        self.index = bigger
+    }
+
+    fn Look(self, id u64) Style {
+        if id == 0 || id > self.count return PlainStyle()
+        const at = id * 3
+        unpackStyle(self.table.Get(at), self.table.Get(at + 1), self.table.Get(at + 2))
+    }
+
+    fn Background(self, id u64) Color {
+        if id == 0 || id > self.count return .Default
+        colorOf(self.table.Get(id * 3) >> 32)
+    }
+}
+
+fn mix(a u64, b u64, c u64) u64 {
+    var value = a ^ (b * 31) ^ (c * 131)
+    value = value ^ (value >> 29)
+    value = (value & 4294967295) * 2654435761
+    value ^ (value >> 16)
+}
+
+fn newStyles() styles {
+    styles { table = newWords(48) index = newWords(64) count = 0 }
+}

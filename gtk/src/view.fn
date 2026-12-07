@@ -1,0 +1,604 @@
+package vt.gtk
+
+import std.bytes
+import std.text
+import linux
+import vt
+import sit.glib
+import sit.gobject
+import sit.gtk
+import singularity
+
+fn nothing() *void {
+    // SAFETY: a null pointer is only compared, never dereferenced.
+    unsafe {
+        return null<*void>()
+    }
+}
+
+// What happened in a terminal view since the last call to
+// `TerminalView.TakeEvents`.
+struct Events {
+    // Tells that the window title changed.
+    TitleChanged bool
+    // Tells that the working directory changed.
+    DirectoryChanged bool
+    // Tells that the program rang the bell.
+    Bell bool
+    // Tells that the selection changed.
+    SelectionChanged bool
+    // Tells that the program ended.
+    Exited bool
+    // Tells that the text on screen changed.
+    ContentsChanged bool
+    // Tells that the size in cells changed.
+    Resized bool
+    // Tells that a link was clicked with Control held; read it with
+    // `TerminalView.ClickedLink`.
+    LinkClicked bool
+}
+
+// A terminal on screen running a program on a pseudo-terminal.
+struct TerminalView {
+    area gtk.Widget
+    native *void
+    terminal own vt.Terminal
+    emitter singularity.Emitter
+    slot usize
+    outer *void
+    marker *void
+    cursorX i64
+    cursorY i64
+    cursorWidth i64
+    cursorHeight i64
+    layout *void
+    regular *void
+    bold *void
+    italic *void
+    boldItalic *void
+    spacing *void
+    cellWidth i64
+    cellHeight i64
+    baseline i64
+    textShift f64
+    padTop i64
+    padRight i64
+    padBottom i64
+    padLeft i64
+    backgroundAlpha f64
+    inputEnabled bool
+    tickFunction usize
+    tickData usize
+    tickDestroy usize
+    tickPending bool
+    rowCache own vt.RowStore
+    rowSurfaces usize
+    rowExtras usize
+    rowStamps usize
+    stamp u64
+    cachedColumns u64
+    frameKeys usize
+    frameRows u64
+    frameScale i32
+    frameWidth i64
+    frameHeight i64
+    frameValid bool
+    width i64
+    height i64
+    control i32
+    child i32
+    watch u32
+    blinker u32
+    buffer usize
+    offset u64
+    selecting bool
+    selected bool
+    block bool
+    anchorLine i64
+    anchorColumn i64
+    headLine i64
+    headColumn i64
+    pressedButton u64
+    focused bool
+    blinkOn bool
+    scrollRest i64
+    paste own text.Builder
+    im *void
+    titleChanged bool
+    directoryChanged bool
+    bell bool
+    selectionChanged bool
+    exited bool
+    status i32
+    pasteFunction usize
+    pasteData usize
+    pasteDestroy usize
+    link String
+    linkClicked bool
+    contentsChanged bool
+    resizedCells bool
+
+    fn drop(&self) void {
+        self.clearCache()
+        // SAFETY: each resource belongs to the view and is released once here.
+        unsafe {
+            if self.watch != 0 {
+                discard sourceRemove(self.watch)
+            }
+            if self.blinker != 0 {
+                discard sourceRemove(self.blinker)
+            }
+            if self.control >= 0 {
+                discard syscall("close", self.control)
+            }
+            const frame = pointerFromAddress<**void>(self.slot)
+            if !isNull(*frame) {
+                surfaceFree(*frame)
+            }
+            if !isNull(*(frame + 1)) {
+                surfaceFree(*(frame + 1))
+            }
+            if self.frameKeys != 0 {
+                release(pointerFromAddress<*void>(self.frameKeys))
+            }
+            objectUnref(self.outer)
+            release(pointerFromAddress<*void>(self.slot))
+            release(pointerFromAddress<*void>(self.buffer))
+            if !isNull(self.regular) {
+                fontFree(self.regular)
+                fontFree(self.bold)
+                fontFree(self.italic)
+                fontFree(self.boldItalic)
+            }
+            if !isNull(self.spacing) {
+                attrListUnref(self.spacing)
+            }
+            if !isNull(self.layout) {
+                objectUnref(self.layout)
+            }
+            if !isNull(self.im) {
+                imSetClient(self.im, nothing())
+                objectUnref(self.im)
+            }
+            if self.tickDestroy != 0 {
+                const destroyTick = pointerFromAddress<extern c fn(*void) void>(self.tickDestroy)
+                destroyTick(pointerFromAddress<*void>(self.tickData))
+            }
+            if self.pasteDestroy != 0 {
+                const destroy = pointerFromAddress<extern c fn(*void) void>(self.pasteDestroy)
+                destroy(pointerFromAddress<*void>(self.pasteData))
+            }
+        }
+    }
+
+    // Returns the widget to put in a window.
+    fn Widget(self) gtk.Widget {
+        gtk.WidgetFrom(self.outer, false)
+    }
+
+    // Moves the keyboard focus to the terminal.
+    fn GrabFocus(self) bool {
+        self.area.GrabFocus()
+    }
+
+    // Returns what happened since the last call, and forgets it.
+    fn TakeEvents(&self) Events {
+        const events = Events {
+            TitleChanged = self.titleChanged
+            DirectoryChanged = self.directoryChanged
+            Bell = self.bell
+            SelectionChanged = self.selectionChanged
+            Exited = self.exited
+            ContentsChanged = self.contentsChanged
+            Resized = self.resizedCells
+            LinkClicked = self.linkClicked
+        }
+        self.titleChanged = false
+        self.directoryChanged = false
+        self.bell = false
+        self.selectionChanged = false
+        self.linkClicked = false
+        self.contentsChanged = false
+        self.resizedCells = false
+        events
+    }
+
+    // Returns how many columns the screen has.
+    fn Columns(self) u32 {
+        self.terminal.Columns()
+    }
+
+    // Returns how many rows the screen has.
+    fn Rows(self) u32 {
+        self.terminal.Rows()
+    }
+
+    // Returns the row of the cursor on the screen.
+    fn CursorRow(self) u32 {
+        self.terminal.CursorRow()
+    }
+
+    // Returns the column of the cursor.
+    fn CursorColumn(self) u32 {
+        self.terminal.CursorColumn()
+    }
+
+    // Returns the oldest line kept, as a negative number when the
+    // scrollback holds lines; screen rows count from 0.
+    fn FirstLine(self) i64 {
+        self.terminal.FirstLine()
+    }
+
+    // Returns the text between two positions, both included, as plain
+    // text or with escape sequences for its colours and styles.
+    fn TextRange(self, from vt.Position, to vt.Position, formatted bool) String {
+        if formatted return self.terminal.FormattedText(from, to)
+        self.terminal.Text(from, to, false)
+    }
+
+    // Returns the address of the last link clicked.
+    fn ClickedLink(self) String {
+        text.Copy(self.link)
+    }
+
+    // Returns the title the program set.
+    fn Title(self) String {
+        self.terminal.Title()
+    }
+
+    // Returns the directory the shell announced, as a file URI.
+    fn CurrentDirectory(self) String {
+        self.terminal.CurrentDirectory()
+    }
+
+    // Returns the text of the screen and the scrollback, as plain text.
+    fn Contents(self) String {
+        const shift = signed(self.terminal.ScrollbackLines())
+        const from = vt.Position { Line = 0 - shift Column = 0 }
+        const to = vt.Position { Line = i64.From(self.terminal.Rows()) - 1 Column = self.terminal.Columns() }
+        self.terminal.Text(from, to, false)
+    }
+
+    // Returns the screen and the scrollback with their colours, as escape
+    // sequences.
+    fn FormattedContents(self) String {
+        self.terminal.FormattedContents()
+    }
+
+    // Tells whether the program uses the alternate screen, as full-screen
+    // programs do.
+    fn AlternateScreen(self) bool {
+        self.terminal.AlternateScreen()
+    }
+
+    // Returns the exit status of the program once it ended.
+    fn ExitStatus(self) i32 {
+        self.status
+    }
+
+    // Returns the descriptor of the pseudo-terminal.
+    fn Descriptor(self) i32 {
+        self.control
+    }
+
+    // Returns the process id of the program.
+    fn ProcessId(self) i32 {
+        self.child
+    }
+
+    // Returns the process group in the foreground, such as an editor the
+    // shell started.
+    fn ForegroundGroup(self) Result<i32, linux.Error> {
+        linux.TerminalForeground(self.control)
+    }
+
+    // Sends text to the program as if typed.
+    fn Write(&self, value String) void {
+        if text.IsEmpty(value) || self.control < 0 return
+        linux.WriteAll(self.control, bytes.FromText(value)) else {
+            return
+        }
+    }
+
+    // Shows text as if the program wrote it.
+    fn Feed(&self, value String) void {
+        self.terminal.FeedText(value)
+        self.afterOutput()
+    }
+
+    // Changes the font, as a Pango description such as "Monospace 11".
+    fn SetFont(&self, description String) void {
+        self.loadFonts(description)
+        self.measure()
+        self.clearCache()
+        self.fit()
+    }
+
+    // Tells whether keys and pastes reach the program; a paused view
+    // keeps showing output.
+    fn SetInputEnabled(&self, enabled bool) void {
+        self.inputEnabled = enabled
+    }
+
+    // Changes how opaque the default background is, from 0 to 1, for
+    // windows that show what is behind them.
+    fn SetBackgroundAlpha(&self, alpha f64) void {
+        self.backgroundAlpha = if alpha < 0.0 { 0.0 } else { if alpha > 1.0 { 1.0 } else { alpha } }
+        self.frameValid = false
+        self.Render()
+    }
+
+    // Changes the space between the edges of the view and the text.
+    fn SetPadding(&self, top i64, right i64, bottom i64, left i64) void {
+        self.padTop = if top < 0 { 0 } else { top }
+        self.padRight = if right < 0 { 0 } else { right }
+        self.padBottom = if bottom < 0 { 0 } else { bottom }
+        self.padLeft = if left < 0 { 0 } else { left }
+        self.frameValid = false
+        self.fit()
+        self.Render()
+    }
+
+    // Tells whether the view has the keyboard focus.
+    fn HasFocus(self) bool {
+        var focused i32 = 0
+        // SAFETY: the widget is alive while the view is.
+        unsafe {
+            focused = widgetHasFocus(self.native)
+        }
+        focused != 0
+    }
+
+    // Tells whether an event item that came with an application message
+    // is this view, so that the message belongs to it.
+    fn IsSource(self, item gobject.Object) bool {
+        item.Pointer() == self.native
+    }
+
+    // Changes the default colours and the palette, as 0xRRGGBB values.
+    fn SetColors(&self, foreground u32, background u32, cursor u32, palette [u32]) void {
+        self.terminal.SetColors(foreground, background, cursor, palette)
+        self.clearCache()
+        self.Render()
+    }
+
+    // Changes how many lines the scrollback keeps.
+    fn SetScrollbackLines(&self, lines u32) void {
+        self.terminal.SetScrollbackLimit(lines)
+        self.offset = 0
+        self.Render()
+    }
+
+    // Returns how many lines the view is scrolled back.
+    fn ScrollOffset(self) u64 {
+        self.offset
+    }
+
+    // Scrolls the view back by a number of lines; zero follows the output.
+    fn SetScrollOffset(&self, lines u64) void {
+        const limit = self.terminal.ScrollbackLines()
+        self.offset = if lines > limit { limit } else { lines }
+        self.Render()
+    }
+
+    // Tells whether some text is selected.
+    fn HasSelection(self) bool {
+        self.selected
+    }
+
+    // Returns the selected text.
+    fn SelectedText(self) String {
+        if !self.selected return ""
+        const range = self.selectionRange()
+        self.terminal.Text(range.from, range.to, self.block)
+    }
+
+    // Puts the selection on the clipboard.
+    fn Copy(self) void {
+        if !self.selected return
+        const value = glib.NewCText(self.SelectedText())
+        // SAFETY: the widget is alive and the text outlives the call.
+        unsafe {
+            clipboardSetText(widgetClipboard(self.native), value.Pointer())
+        }
+    }
+
+    // Sends the clipboard to the program.
+    fn Paste(self) void {
+        self.requestPaste(false)
+    }
+
+    // Selects all text, scrollback included.
+    fn SelectAll(&self) void {
+        const shift = signed(self.terminal.ScrollbackLines())
+        self.anchorLine = self.terminal.FirstLine() + shift
+        self.anchorColumn = 0
+        self.headLine = self.lastUsedLine() + shift
+        self.headColumn = i64.From(self.terminal.Columns()) - 1
+        self.selected = true
+        self.block = false
+        self.selectionChanged = true
+        self.Render()
+    }
+
+    fn lastUsedLine(self) i64 {
+        const columns = self.terminal.Columns()
+        var line = i64.From(self.terminal.Rows()) - 1
+        const cursor = i64.From(self.terminal.CursorRow())
+        while line > cursor {
+            const cells = self.terminal.Line(line)
+            var column u32 = 0
+            while column < columns {
+                const cell = cells.Cell(column)
+                if cell.Cluster != 0 || (cell.Code != 0 && cell.Code != 32) return line
+                column += 1
+            }
+            line -= 1
+        }
+        cursor
+    }
+
+    // Looks for text from the selection, or the bottom, and selects it.
+    fn Search(&self, needle String, backward bool) bool {
+        const shift = signed(self.terminal.ScrollbackLines())
+        var start = vt.Position { Line = i64.From(self.terminal.Rows()) - 1 Column = 0 }
+        if self.selected {
+            const range = self.selectionRange()
+            start = if backward { range.from } else { range.to }
+            if !backward {
+                start.Column += 1
+            }
+        }
+        const found = self.terminal.Find(needle, start, backward)
+        match found {
+            Some(at): {
+                self.anchorLine = at.Line + shift
+                self.anchorColumn = i64.From(at.Column)
+                self.headLine = at.Line + shift
+                self.headColumn = i64.From(at.Column) + signed(text.ByteLen(needle)) - 1
+                self.selected = true
+                self.block = false
+                const rows = i64.From(self.terminal.Rows())
+                if at.Line < 0 || at.Line >= rows {
+                    self.offset = unsigned(rows / 2 - at.Line)
+                }
+                if at.Line >= 0 && at.Line < rows {
+                    self.offset = 0
+                }
+                self.selectionChanged = true
+                self.Render()
+                return true
+            }
+            None: {
+                return false
+            }
+        }
+    }
+
+    // Brings the terminal back to its first state, and also empties the
+    // scrollback when asked.
+    fn Reset(&self, clearHistory bool) void {
+        self.terminal.Reset()
+        if clearHistory {
+            self.terminal.FeedText(escapeText() + "[3J")
+        }
+        if self.selected {
+            self.selected = false
+            self.selecting = false
+            self.selectionChanged = true
+        }
+        self.offset = 0
+        self.Render()
+    }
+
+    // Handles a message that `Owns` claimed.
+    fn Handle(&self, code u64) void {
+        const kind = kindOf(code)
+        const payload = payloadOf(code)
+        if kind == readable() {
+            self.readOutput()
+            return
+        }
+        if kind == frameTick() {
+            self.paint()
+            return
+        }
+        if kind == hangup() {
+            self.watch = 0
+            self.childGone()
+            return
+        }
+        if kind == resized() {
+            self.width = signedOf(payload & 16777215)
+            self.height = signedOf(payload >> 24)
+            self.fit()
+            return
+        }
+        if !self.inputEnabled && (kind == keyPressed() || kind == typed() || kind == pasted() || kind == pasteEnd()) {
+            return
+        }
+        if kind == keyPressed() {
+            self.key(low32(payload & 4294967295), payload >> 32)
+            return
+        }
+        if kind == typed() {
+            self.Write(codePoint(payload))
+            self.offset = 0
+            return
+        }
+        if kind == pressed() || kind == released() || kind == moved() {
+            self.mouse(kind, pointerOf(payload))
+            return
+        }
+        if kind == scrolled() {
+            self.wheel(payload)
+            return
+        }
+        if kind == focusIn() || kind == focusOut() {
+            self.focused = kind == focusIn()
+            // SAFETY: the input method context lives as long as the view.
+            unsafe {
+                if self.focused {
+                    imFocusIn(self.im)
+                }
+                if !self.focused {
+                    imFocusOut(self.im)
+                }
+            }
+            self.Write(self.terminal.EncodeFocus(self.focused))
+            self.blinkOn = true
+            self.updateBlink()
+            self.Render()
+            return
+        }
+        if kind == blinkTick() {
+            if !self.focused || !self.terminal.CursorBlinks() return
+            self.blinkOn = !self.blinkOn
+            self.paintCursor()
+            return
+        }
+        if kind == pasted() {
+            discard self.paste.WriteCodePoint(payload)
+            return
+        }
+        if kind == pasteEnd() {
+            const finished = replace self.paste with text.NewBuilder()
+            var ended = finished
+            const value = ended.Finish() else { return }
+            self.Write(self.terminal.EncodePaste(value))
+            self.offset = 0
+        }
+    }
+}
+
+struct selectionBounds {
+    from vt.Position
+    to vt.Position
+}
+
+fn escapeText() String {
+    codePoint(27)
+}
+
+fn codePoint(value u64) String {
+    var builder = text.NewBuilder()
+    discard builder.WriteCodePoint(value)
+    const done = builder.Finish() else { return "" }
+    done
+}
+
+fn signed(value u64) i64 {
+    const converted = i64.From(value) else { return 0 }
+    converted
+}
+
+fn unsigned(value i64) u64 {
+    if value < 0 return 0
+    const converted = u64.From(value) else { return 0 }
+    converted
+}
+
+fn low32(value u64) u32 {
+    const converted = u32.From(value & 4294967295) else { return 0 }
+    converted
+}

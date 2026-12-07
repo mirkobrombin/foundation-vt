@@ -1,0 +1,93 @@
+package main
+
+import std.env
+import std.text
+import sit.glib
+import vt.gtk
+import singularity
+
+fn closeCode() u64 {
+    1
+}
+
+fn typeCode() u64 {
+    2
+}
+
+fn snapshotCode() u64 {
+    3
+}
+
+fn setting(name String) String {
+    const found = env.Get(name) else { return "" }
+    match found {
+        Some(value): {
+            return value
+        }
+        None: {
+            return ""
+        }
+    }
+}
+
+fn main() i32 {
+    var runtime = singularity.Start("dev.sinty.vtdemo", "Terminal")
+    const emitter = runtime.Emitter()
+    const created = gtk.New(emitter, "", "", "") else {
+        return 1
+    }
+    var terminal = created
+    const window = singularity.NewAppWindow("Terminal", 900, 560, emitter, closeCode())
+    window.SetContent(terminal.Widget())
+    window.Present()
+    discard terminal.GrabFocus()
+    const typed = setting("VTDEMO_TYPE")
+    const snapshot = setting("VTDEMO_SNAPSHOT")
+    if !text.IsEmpty(typed) {
+        discard glib.TimeoutAddFull(0, 1500, fn() bool capture(emitter) {
+            emitter.Emit(typeCode())
+            false
+        })
+    }
+    if !text.IsEmpty(snapshot) {
+        discard glib.TimeoutAddFull(0, 4000, fn() bool capture(emitter) {
+            emitter.Emit(snapshotCode())
+            false
+        })
+    }
+    while true {
+        const next = runtime.Next()
+        match next {
+            Some(event): {
+                var taken = $event
+                const code = taken.Code
+                const item = replace taken.Item with .None
+                if code == closeCode() break
+                if code == typeCode() {
+                    terminal.Write(typed + "\n")
+                }
+                if code == snapshotCode() {
+                    discard terminal.Snapshot(snapshot)
+                    break
+                }
+                if gtk.Owns(code) {
+                    match item {
+                        Some(item): {
+                            if terminal.IsSource(item) {
+                                terminal.Handle(code)
+                            }
+                        }
+                        None: {}
+                    }
+                }
+                const events = terminal.TakeEvents()
+                if events.Exited break
+            }
+            None: {
+                break
+            }
+        }
+    }
+    window.Destroy()
+    0
+}

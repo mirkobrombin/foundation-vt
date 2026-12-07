@@ -1,0 +1,159 @@
+package vt.gtk
+
+import sit.gobject
+import singularity
+
+fn marker() u64 {
+    6196953087261802496
+}
+
+fn message(kind u64, payload u64) u64 {
+    marker() | (kind << 48) | (payload & 281474976710655)
+}
+
+fn kindOf(code u64) u64 {
+    (code >> 48) & 255
+}
+
+fn payloadOf(code u64) u64 {
+    code & 281474976710655
+}
+
+// Tells whether an application message belongs to a terminal view.
+fn Owns(code u64) bool {
+    (code & 18374686479671623680) == marker()
+}
+
+fn readable() u64 {
+    1
+}
+
+fn hangup() u64 {
+    2
+}
+
+fn resized() u64 {
+    3
+}
+
+fn keyPressed() u64 {
+    4
+}
+
+fn typed() u64 {
+    5
+}
+
+fn pressed() u64 {
+    6
+}
+
+fn released() u64 {
+    7
+}
+
+fn moved() u64 {
+    8
+}
+
+fn scrolled() u64 {
+    9
+}
+
+fn focusIn() u64 {
+    10
+}
+
+fn focusOut() u64 {
+    11
+}
+
+fn blinkTick() u64 {
+    12
+}
+
+fn pasted() u64 {
+    13
+}
+
+fn pasteEnd() u64 {
+    14
+}
+
+fn frameTick() u64 {
+    15
+}
+
+fn post(emitter singularity.Emitter, area usize, code u64) void {
+    // SAFETY: the address is the drawing area, alive while its controllers emit.
+    unsafe {
+        emitter.EmitWith(code, gobject.ObjectFrom(pointerFromAddress<*void>(area), false))
+    }
+}
+
+fn pointer(x f64, y f64, button u64, state u64, count u64) u64 {
+    const across = pixels(x)
+    const down = pixels(y)
+    across | (down << 18) | ((button & 15) << 36) | ((modifierBits(state) & 15) << 40) | ((count & 3) << 44)
+}
+
+struct pointerEvent {
+    x i64
+    y i64
+    button u64
+    shift bool
+    control bool
+    alt bool
+    super bool
+    count u64
+}
+
+fn pointerOf(payload u64) pointerEvent {
+    const modifiers = (payload >> 40) & 15
+    pointerEvent {
+        x = signedOf(payload & 262143)
+        y = signedOf((payload >> 18) & 262143)
+        button = (payload >> 36) & 15
+        shift = (modifiers & 1) != 0
+        control = (modifiers & 2) != 0
+        alt = (modifiers & 4) != 0
+        super = (modifiers & 8) != 0
+        count = (payload >> 44) & 3
+    }
+}
+
+fn signedOf(value u64) i64 {
+    const converted = i64.From(value) else { return 0 }
+    converted
+}
+
+extern c fn floorNative(value f64) f64 as floor
+
+fn pixels(value f64) u64 {
+    if value <= 0.0 return 0
+    if value >= 262143.0 return 262143
+    const whole = u64.From(floorNative(value)) else { return 0 }
+    whole
+}
+
+fn whole(value f64) i64 {
+    const rounded = i64.From(floorNative(value)) else { return 0 }
+    rounded
+}
+
+fn modifierBits(state u64) u64 {
+    var bits u64 = 0
+    if (state & 1) != 0 {
+        bits = bits | 1
+    }
+    if (state & 4) != 0 {
+        bits = bits | 2
+    }
+    if (state & 8) != 0 {
+        bits = bits | 4
+    }
+    if (state & 67108864) != 0 {
+        bits = bits | 8
+    }
+    bits
+}

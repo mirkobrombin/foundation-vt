@@ -1,0 +1,8 @@
+format foundation.package/v1
+name vtbench
+version 0.1.0
+language 1
+fcs strict
+source src
+dependency vt 0.1.0 path ../vt
+dependency linux 0.2.7 path ../../foundation-linux

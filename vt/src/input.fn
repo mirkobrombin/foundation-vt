@@ -1,0 +1,322 @@
+package vt
+
+import std.format
+import std.text
+
+// A key the user pressed.
+enum Key {
+    Character(u32)
+    Enter
+    Tab
+    Backspace
+    Escape
+    Up
+    Down
+    Left
+    Right
+    Home
+    End
+    PageUp
+    PageDown
+    Insert
+    Delete
+    Function(u8)
+    KeypadDigit(u8)
+    KeypadEnter
+    KeypadPlus
+    KeypadMinus
+    KeypadMultiply
+    KeypadDivide
+    KeypadPoint
+}
+
+// The modifier keys held with a key or a click.
+struct Modifiers {
+    // Tells that Shift is held.
+    Shift bool
+    // Tells that Alt is held.
+    Alt bool
+    // Tells that Control is held.
+    Control bool
+    // Tells that Super is held.
+    Super bool
+}
+
+// What the mouse did.
+enum MouseAction {
+    Press
+    Release
+    Motion
+}
+
+// The mouse button involved, or `None` for plain motion.
+enum MouseButton {
+    None
+    Left
+    Middle
+    Right
+    WheelUp
+    WheelDown
+    WheelLeft
+    WheelRight
+}
+
+fn modifierCode(modifiers Modifiers) u64 {
+    var value u64 = 1
+    if modifiers.Shift {
+        value += 1
+    }
+    if modifiers.Alt {
+        value += 2
+    }
+    if modifiers.Control {
+        value += 4
+    }
+    if modifiers.Super {
+        value += 8
+    }
+    value
+}
+
+fn codePointText(value u64) String {
+    var builder = text.NewBuilder()
+    discard builder.WriteCodePoint(value)
+    const done = builder.Finish() else { return "" }
+    done
+}
+
+methods Terminal {
+    // Returns the bytes a key sends to the program.
+    fn EncodeKey(self, key Key, modifiers Modifiers) String {
+        const code = modifierCode(modifiers)
+        const prefix = if modifiers.Alt { escapeChar() } else { "" }
+        match key {
+            Character(value): {
+                var point = wide64(value)
+                if modifiers.Control {
+                    if point >= 97 && point <= 122 {
+                        point = point - 96
+                    }
+                    if point >= 64 && point <= 95 {
+                        point = point - 64
+                    }
+                    if point == 32 || point == 50 {
+                        point = 0
+                    }
+                    if point == 63 {
+                        point = 127
+                    }
+                    if point >= 51 && point <= 55 {
+                        point = point - 24
+                    }
+                }
+                prefix + codePointText(point)
+            }
+            Enter: prefix + (if self.newline { "\r\n" } else { "\r" })
+            Tab: {
+                if modifiers.Shift return escapeChar() + "[Z"
+                prefix + "\t"
+            }
+            Backspace: prefix + codePointText(if modifiers.Control { 8 } else { 127 })
+            Escape: prefix + escapeChar()
+            Up: self.cursorKey("A", code)
+            Down: self.cursorKey("B", code)
+            Right: self.cursorKey("C", code)
+            Left: self.cursorKey("D", code)
+            Home: self.cursorKey("H", code)
+            End: self.cursorKey("F", code)
+            PageUp: tildeKey(5, code)
+            PageDown: tildeKey(6, code)
+            Insert: tildeKey(2, code)
+            Delete: tildeKey(3, code)
+            Function(number): functionKey(u64.From(number), code)
+            KeypadDigit(digit): {
+                if !self.applicationKeypad || modifiers.Shift return codePointText(48 + u64.From(digit))
+                escapeChar() + "O" + codePointText(112 + u64.From(digit))
+            }
+            KeypadEnter: {
+                if !self.applicationKeypad return if self.newline { "\r\n" } else { "\r" }
+                escapeChar() + "OM"
+            }
+            KeypadPlus: self.keypadSymbol("+", "k")
+            KeypadMinus: self.keypadSymbol("-", "m")
+            KeypadMultiply: self.keypadSymbol("*", "j")
+            KeypadDivide: self.keypadSymbol("/", "o")
+            KeypadPoint: self.keypadSymbol(".", "n")
+        }
+    }
+
+    fn cursorKey(self, final String, code u64) String {
+        if code > 1 return escapeChar() + "[1;" + format.U64(code) + final
+        if self.applicationCursor return escapeChar() + "O" + final
+        escapeChar() + "[" + final
+    }
+
+    fn keypadSymbol(self, plain String, application String) String {
+        if !self.applicationKeypad return text.Copy(plain)
+        escapeChar() + "O" + application
+    }
+
+    // Returns the bytes a paste sends, wrapped for programs that asked
+    // to tell pastes from typing.
+    fn EncodePaste(self, value String) String {
+        var source = newBytePool()
+        source.PushText(value)
+        var target = newBytePool()
+        var at u64 = 0
+        while at < source.length {
+            const byte = source.At(at)
+            at += 1
+            if byte == 10 {
+                target.Push(13)
+                continue
+            }
+            if self.bracketedPaste && (byte == 27 || byte == 3) continue
+            target.Push(byte)
+        }
+        if !self.bracketedPaste return target.Text()
+        escapeChar() + "[200~" + target.Text() + escapeChar() + "[201~"
+    }
+
+    // Returns the bytes that tell the program the window gained or lost
+    // focus, or nothing when it did not ask.
+    fn EncodeFocus(self, focused bool) String {
+        if !self.focusEvents return ""
+        escapeChar() + (if focused { "[I" } else { "[O" })
+    }
+
+    // Returns the bytes a mouse event sends, or nothing when the program
+    // does not want it. Columns and lines count from zero; `x` and `y` are
+    // pixels inside the terminal.
+    fn EncodeMouse(
+        self,
+        kind MouseAction,
+        button MouseButton,
+        column u32,
+        line u32,
+        x u32,
+        y u32,
+        modifiers Modifiers
+    ) String {
+        var wanted = false
+        match self.tracking {
+            Off: {}
+            Clicks: {
+                wanted = actionIsPress(kind)
+            }
+            Presses: {
+                wanted = !actionIsMotion(kind)
+            }
+            Drags: {
+                wanted = !actionIsMotion(kind) || !buttonIsNone(button)
+            }
+            Motion: {
+                wanted = true
+            }
+        }
+        if !wanted return ""
+        var code u64 = 0
+        match button {
+            None: {
+                code = 3
+            }
+            Left: {}
+            Middle: {
+                code = 1
+            }
+            Right: {
+                code = 2
+            }
+            WheelUp: {
+                code = 64
+            }
+            WheelDown: {
+                code = 65
+            }
+            WheelLeft: {
+                code = 66
+            }
+            WheelRight: {
+                code = 67
+            }
+        }
+        if code >= 64 && !actionIsPress(kind) return ""
+        match self.tracking {
+            Clicks: {}
+            _: {
+                if modifiers.Shift {
+                    code += 4
+                }
+                if modifiers.Alt {
+                    code += 8
+                }
+                if modifiers.Control {
+                    code += 16
+                }
+            }
+        }
+        if actionIsMotion(kind) {
+            code += 32
+        }
+        const across = if self.pixelMouse && self.sgrMouse { wide64(x) + 1 } else { wide64(column) + 1 }
+        const down = if self.pixelMouse && self.sgrMouse { wide64(y) + 1 } else { wide64(line) + 1 }
+        if self.sgrMouse {
+            const final = if actionIsRelease(kind) { "m" } else { "M" }
+            return escapeChar() + "[<" + format.U64(code) + ";" + format.U64(across) + ";" + format.U64(down) + final
+        }
+        var legacy = code
+        if actionIsRelease(kind) {
+            legacy = (code & 252) | 3
+        }
+        if self.urxvtMouse {
+            return escapeChar() + "[" + format.U64(legacy + 32) + ";" + format.U64(across) + ";" + format.U64(down) + "M"
+        }
+        const limit u64 = if self.utf8Mouse { 2015 } else { 223 }
+        if across > limit || down > limit return ""
+        escapeChar() + "[M" + codePointText(legacy + 32) + codePointText(across + 32) + codePointText(down + 32)
+    }
+}
+
+fn actionIsPress(kind MouseAction) bool {
+    match kind {
+        Press: true
+        _: false
+    }
+}
+
+fn actionIsRelease(kind MouseAction) bool {
+    match kind {
+        Release: true
+        _: false
+    }
+}
+
+fn actionIsMotion(kind MouseAction) bool {
+    match kind {
+        Motion: true
+        _: false
+    }
+}
+
+fn buttonIsNone(button MouseButton) bool {
+    match button {
+        None: true
+        _: false
+    }
+}
+
+fn tildeKey(number u64, code u64) String {
+    if code > 1 return escapeChar() + "[" + format.U64(number) + ";" + format.U64(code) + "~"
+    escapeChar() + "[" + format.U64(number) + "~"
+}
+
+fn functionKey(number u64, code u64) String {
+    if number >= 1 && number <= 4 {
+        const final = codePointText(79 + number)
+        if code > 1 return escapeChar() + "[1;" + format.U64(code) + final
+        return escapeChar() + "O" + final
+    }
+    const codes [8]u64 = [15, 17, 18, 19, 20, 21, 23, 24]
+    if number < 5 || number > 12 return ""
+    tildeKey(codes[usize.From(number - 5)], code)
+}

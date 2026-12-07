@@ -1,0 +1,30 @@
+package main
+
+import std.env
+import linux
+import vt
+
+fn main() i32 {
+    var terminal = vt.NewTerminal(110, 32, 10000)
+    const source = linux.OpenToRead(benchFile()) else { return 1 }
+    while true {
+        const chunk = linux.ReadSome(source, 65536) else { break }
+        const size = chunk.Len() else { break }
+        if size == 0 break
+        terminal.Feed(chunk)
+    }
+    discard terminal.ScrollbackLines()
+    0
+}
+
+fn benchFile() String {
+    const found = env.Get("BENCH_FILE") else { return "" }
+    match found {
+        Some(value): {
+            return value
+        }
+        None: {
+            return ""
+        }
+    }
+}

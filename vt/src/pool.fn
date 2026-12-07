@@ -1,0 +1,117 @@
+package vt
+
+import std.bytes
+import std.text
+
+struct bytePool {
+    data words
+    length u64
+
+    fn Push(&self, value u64) void {
+        const word = self.length / 8
+        if word >= self.data.count {
+            self.data.Grow(self.data.count * 2)
+        }
+        const shift = (self.length % 8) * 8
+        const mask u64 = 255
+        self.data.Set(word, (self.data.Get(word) & ~(mask << shift)) | ((value & 255) << shift))
+        self.length += 1
+    }
+
+    fn Clear(&self) void {
+        self.length = 0
+    }
+
+    fn At(self, index u64) u64 {
+        (self.data.Get(index / 8) >> ((index % 8) * 8)) & 255
+    }
+
+    fn Text(self) String {
+        self.Range(0, self.length)
+    }
+
+    fn Range(self, start u64, end u64) String {
+        if end <= start return ""
+        var builder = text.NewBuilder()
+        var at = start
+        while at < end {
+            const lead = self.At(at)
+            var size u64 = 1
+            var code = lead
+            if lead >= 240 {
+                size = 4
+                code = lead & 7
+            }
+            if lead >= 224 && lead < 240 {
+                size = 3
+                code = lead & 15
+            }
+            if lead >= 192 && lead < 224 {
+                size = 2
+                code = lead & 31
+            }
+            if at + size > end {
+                size = 1
+                code = 65533
+            }
+            var part u64 = 1
+            while part < size {
+                code = (code << 6) | (self.At(at + part) & 63)
+                part += 1
+            }
+            if lead >= 128 && lead < 192 {
+                code = 65533
+            }
+            discard builder.WriteCodePoint(code)
+            at += size
+        }
+        const done = builder.Finish() else { return "" }
+        done
+    }
+
+    fn PushText(&self, value String) void {
+        const raw = bytes.FromText(value)
+        const size = raw.Len() else { return }
+        var at u64 = 0
+        while at < size {
+            const byte = raw.At(at) else { return }
+            self.Push(byte)
+            at += 1
+        }
+    }
+}
+
+fn newBytePool() bytePool {
+    bytePool { data = newWords(16) length = 0 }
+}
+
+struct stringPool {
+    data bytePool
+    ends words
+    count u64
+
+    fn Add(&self, value String) u64 {
+        self.data.PushText(value)
+        if self.count >= self.ends.count {
+            self.ends.Grow(self.ends.count * 2)
+        }
+        self.ends.Set(self.count, self.data.length)
+        self.count += 1
+        self.count
+    }
+
+    fn Get(self, id u64) String {
+        if id == 0 || id > self.count return ""
+        const start u64 = if id == 1 { 0 } else { self.ends.Get(id - 2) }
+        self.data.Range(start, self.ends.Get(id - 1))
+    }
+
+    fn Clear(&self) void {
+        self.data.Clear()
+        self.count = 0
+    }
+}
+
+fn newStringPool() stringPool {
+    stringPool { data = newBytePool() ends = newWords(8) count = 0 }
+}

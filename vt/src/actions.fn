@@ -1,0 +1,1161 @@
+package vt
+
+import std.collections
+import std.format
+import std.text
+
+fn decGraphics(value u64) u64 {
+    if value < 95 || value > 126 return value
+    const table [32]u32 = [
+        32, 9670, 9618, 9225, 9228, 9229, 9226, 176,
+        177, 9252, 9227, 9496, 9488, 9484, 9492, 9532,
+        9146, 9147, 9472, 9148, 9149, 9500, 9508, 9524,
+        9516, 9474, 8804, 8805, 960, 8800, 163, 183
+    ]
+    wide64(table[usize.From(value - 95)])
+}
+
+// Creates a terminal of the given size that keeps up to `scrollback`
+// lines that scroll off the top.
+fn NewTerminal(columns u32, rows u32, scrollback u32) own Terminal {
+    const width = if columns == 0 { wide64(1) } else { wide64(columns) }
+    const height = if rows == 0 { wide64(1) } else { wide64(rows) }
+    var terminal = own Terminal {
+        screen = newScreen(width, height)
+        other = newScreen(width, height)
+        alternate = false
+        lines = newHistory(wide64(scrollback))
+        look = newStyles()
+        width = newWidths()
+        clusters = newWords(64)
+        clusterIndex = newWords(64)
+        clusterCount = 0
+        links = newStringPool()
+        linkIds = newWords(8)
+        row = 0
+        column = 0
+        pending = false
+        style = PlainStyle()
+        styleId = 0
+        blank = 0
+        top = 0
+        bottom = height - 1
+        tabs = newWords(width)
+        g0 = 0
+        g1 = 0
+        shifted = false
+        saved = homeCursor()
+        savedOther = homeCursor()
+        state = .Ground
+        params = newWords(32)
+        colons = newWords(32)
+        paramCount = 0
+        haveParam = false
+        marker = 0
+        intermediates = 0
+        utf8 = 0
+        utf8Left = 0
+        osc = newBytePool()
+        dcs = newBytePool()
+        stringEscape = false
+        reply = newBytePool()
+        last = 32
+        applicationCursor = false
+        applicationKeypad = false
+        origin = false
+        autowrap = true
+        insert = false
+        newline = false
+        cursorVisible = true
+        reverse = false
+        blink = true
+        shape = .Block
+        tracking = .Off
+        sgrMouse = false
+        utf8Mouse = false
+        urxvtMouse = false
+        pixelMouse = false
+        focusEvents = false
+        bracketedPaste = false
+        alternateScroll = true
+        synchronized = false
+        title = ""
+        iconTitle = ""
+        titles = collections.NewList<String>()
+        directory = ""
+        file = ""
+        clipboard = ""
+        clipboardTarget = ""
+        bells = 0
+        changes = 0
+        palette = xtermPalette()
+        cellWidth = 8
+        cellHeight = 16
+        scrolled = 0
+    }
+    terminal.resetTabs()
+    terminal
+}
+
+methods Terminal {
+    fn resetTabs(&self) void {
+        var column u64 = 0
+        while column < self.tabs.count {
+            self.tabs.Set(column, if column % 8 == 0 && column > 0 { 1 } else { 0 })
+            column += 1
+        }
+    }
+
+    fn changed(&self, bit u64) void {
+        self.changes = self.changes | bit
+    }
+
+    fn param(self, index u64, fallback u64) u64 {
+        if index >= self.paramCount return fallback
+        const value = self.params.Get(index)
+        if value == 0 return fallback
+        value
+    }
+
+    fn rawParam(self, index u64) u64 {
+        if index >= self.paramCount return 0
+        self.params.Get(index)
+    }
+
+    fn answer(&self, value String) void {
+        self.reply.PushText(value)
+    }
+
+    fn setStyle(&self, style Style) void {
+        self.styleId = self.look.Intern(style)
+        var background = PlainStyle()
+        background.Background = style.Background
+        self.blank = blankWith(self.look.Intern(background))
+        self.style = style
+    }
+
+    fn execute(&self, value u64) void {
+        if value == 7 {
+            self.bells += 1
+            self.changed(4)
+            return
+        }
+        if value == 8 {
+            if self.pending {
+                self.pending = false
+                return
+            }
+            if self.column > 0 {
+                self.column -= 1
+            }
+            return
+        }
+        if value == 9 {
+            self.tabForward(1)
+            return
+        }
+        if value == 10 || value == 11 || value == 12 {
+            self.index()
+            if self.newline {
+                self.column = 0
+            }
+            return
+        }
+        if value == 13 {
+            self.column = 0
+            self.pending = false
+            return
+        }
+        if value == 14 {
+            self.shifted = true
+            return
+        }
+        if value == 15 {
+            self.shifted = false
+        }
+    }
+
+    fn tabForward(&self, count u64) void {
+        var left = count
+        while left > 0 && self.column + 1 < self.screen.columns {
+            self.column += 1
+            while self.column + 1 < self.screen.columns && self.tabs.Get(self.column) == 0 {
+                self.column += 1
+            }
+            left -= 1
+        }
+        self.pending = false
+    }
+
+    fn tabBackward(&self, count u64) void {
+        var left = count
+        while left > 0 && self.column > 0 {
+            self.column -= 1
+            while self.column > 0 && self.tabs.Get(self.column) == 0 {
+                self.column -= 1
+            }
+            left -= 1
+        }
+        self.pending = false
+    }
+
+    fn scrollUp(&self, count u64) void {
+        var left = if count > self.bottom - self.top + 1 { self.bottom - self.top + 1 } else { count }
+        while left > 0 {
+            if self.top == 0 && !self.alternate {
+                self.lines.Push(self.screen.cells, self.screen.Row(0), self.screen.columns, self.screen.Wrapped(0))
+                self.scrolled += 1
+            }
+            if self.top == 0 && self.bottom == self.screen.rows - 1 {
+                self.screen.RotateUp()
+                self.screen.ClearRow(self.screen.rows - 1, self.blank)
+            }
+            if self.top != 0 || self.bottom != self.screen.rows - 1 {
+                self.screen.ScrollUp(self.top, self.bottom, 1, self.blank)
+            }
+            left -= 1
+        }
+        self.changed(16)
+    }
+
+    fn scrollDown(&self, count u64) void {
+        const limit = self.bottom - self.top + 1
+        self.screen.ScrollDown(self.top, self.bottom, if count > limit { limit } else { count }, self.blank)
+        self.changed(16)
+    }
+
+    fn index(&self) void {
+        self.pending = false
+        if self.row == self.bottom {
+            self.scrollUp(1)
+            return
+        }
+        if self.row + 1 < self.screen.rows {
+            self.row += 1
+        }
+    }
+
+    fn reverseIndex(&self) void {
+        self.pending = false
+        if self.row == self.top {
+            self.scrollDown(1)
+            return
+        }
+        if self.row > 0 {
+            self.row -= 1
+        }
+    }
+
+    fn print(&self, input u64) void {
+        var code = input
+        const charset = if self.shifted { self.g1 } else { self.g0 }
+        if charset == 1 {
+            code = decGraphics(code)
+        }
+        if charset == 2 && code == 35 {
+            code = 163
+        }
+        const size = wide64(self.width.Of(low32(code)))
+        if size == 0 {
+            self.combine(code)
+            return
+        }
+        if self.pending && self.autowrap {
+            self.screen.SetWrapped(self.row, true)
+            self.index()
+            self.column = 0
+        }
+        self.pending = false
+        const columns = self.screen.columns
+        if size == 2 && self.column + 1 >= columns {
+            if !self.autowrap {
+                self.column = if columns >= 2 { columns - 2 } else { 0 }
+            }
+            if self.autowrap && columns >= 2 {
+                self.screen.Put(self.row, self.column, self.blank)
+                self.screen.SetWrapped(self.row, true)
+                self.index()
+                self.column = 0
+            }
+        }
+        if self.insert {
+            self.screen.InsertCells(self.row, self.column, size, self.blank)
+        }
+        self.unpair(self.row, self.column)
+        const styled = self.styleId << 32
+        if size == 2 && self.column + 1 < columns {
+            self.unpair(self.row, self.column + 1)
+            self.screen.Put(self.row, self.column, styled | cellWide() | code)
+            self.screen.Put(self.row, self.column + 1, styled | cellSpacer())
+        }
+        if size == 1 || self.column + 1 >= columns {
+            self.screen.Put(self.row, self.column, styled | code)
+        }
+        self.last = code
+        self.column += size
+        if self.column >= columns {
+            self.column = columns - 1
+            self.pending = true
+        }
+        self.changed(16)
+    }
+
+    fn printRun(&self, address *const u8, start u64, end u64) void {
+        const columns = self.screen.columns
+        const styled = self.styleId << 32
+        var at = start
+        while at < end {
+            if self.pending {
+                self.screen.SetWrapped(self.row, true)
+                self.index()
+                self.column = 0
+            }
+            const room = columns - self.column
+            const left = end - at
+            const count = if left < room { left } else { room }
+            self.unpair(self.row, self.column)
+            self.unpair(self.row, self.column + count - 1)
+            const base = self.screen.Row(self.row) + self.column
+            var offset u64 = 0
+            while offset < count {
+                var value u64 = 0
+                // SAFETY: at + offset stays below end, inside the caller's buffer.
+                unsafe {
+                    value = u64.From(*(address + usize.From(at + offset)))
+                }
+                self.screen.cells.Set(base + offset, styled | value)
+                offset += 1
+            }
+            self.screen.Touch(self.row)
+            // SAFETY: count is at least one, so the last byte is inside the run.
+            unsafe {
+                self.last = u64.From(*(address + usize.From(at + count - 1)))
+            }
+            at += count
+            self.column += count
+            if self.column >= columns {
+                self.column = columns - 1
+                self.pending = true
+            }
+        }
+        self.changed(16)
+    }
+
+    fn unpair(&self, row u64, column u64) void {
+        const cell = self.screen.Cell(row, column)
+        if (cell & cellSpacer()) != 0 && column > 0 {
+            self.screen.Put(row, column - 1, self.blank)
+        }
+        if (cell & cellWide()) != 0 && column + 1 < self.screen.columns {
+            self.screen.Put(row, column + 1, self.blank)
+        }
+    }
+
+    fn combine(&self, mark u64) void {
+        var column = self.column
+        if !self.pending {
+            if column == 0 return
+            column -= 1
+        }
+        var cell = self.screen.Cell(self.row, column)
+        if (cell & cellSpacer()) != 0 && column > 0 {
+            column -= 1
+            cell = self.screen.Cell(self.row, column)
+        }
+        if cellCode(cell) == 0 && (cell & cellCluster()) == 0 return
+        const base = if (cell & cellCluster()) != 0 { cellCode(cell) + 1114112 } else { cellCode(cell) }
+        const id = self.cluster(base, mark)
+        const keep = cell & (cellWide() | 18446744069414584320)
+        var updated = keep | cellCluster() | id
+        if mark == 65039 && (cell & cellWide()) == 0 && column + 1 < self.screen.columns {
+            updated = updated | cellWide()
+            self.unpair(self.row, column + 1)
+            self.screen.Put(self.row, column + 1, (cell & 18446744069414584320) | cellSpacer())
+            if !self.pending {
+                self.column += 1
+                if self.column >= self.screen.columns {
+                    self.column = self.screen.columns - 1
+                    self.pending = true
+                }
+            }
+        }
+        self.screen.Put(self.row, column, updated)
+    }
+
+    fn cluster(&self, parent u64, mark u64) u64 {
+        const size = self.clusterIndex.count
+        var slot = mix(parent, mark, 7) & (size - 1)
+        while true {
+            const found = self.clusterIndex.Get(slot)
+            if found == 0 break
+            if self.clusters.Get((found - 1) * 2) == parent && self.clusters.Get((found - 1) * 2 + 1) == mark {
+                return found - 1
+            }
+            slot = (slot + 1) & (size - 1)
+        }
+        if self.clusterCount >= 2097151 return 0
+        const id = self.clusterCount
+        if (id + 1) * 2 > self.clusters.count {
+            self.clusters.Grow(self.clusters.count * 2)
+        }
+        self.clusters.Set(id * 2, parent)
+        self.clusters.Set(id * 2 + 1, mark)
+        self.clusterIndex.Set(slot, id + 1)
+        self.clusterCount += 1
+        if self.clusterCount * 2 > size {
+            self.rehashClusters()
+        }
+        id
+    }
+
+    fn rehashClusters(&self) void {
+        const size = self.clusterIndex.count * 2
+        var bigger = newWords(size)
+        var id u64 = 0
+        while id < self.clusterCount {
+            var slot = mix(self.clusters.Get(id * 2), self.clusters.Get(id * 2 + 1), 7) & (size - 1)
+            while bigger.Get(slot) != 0 {
+                slot = (slot + 1) & (size - 1)
+            }
+            bigger.Set(slot, id + 1)
+            id += 1
+        }
+        self.clusterIndex = bigger
+    }
+
+    fn escapeDispatch(&self, value u64) void {
+        const middle = self.intermediates & 255
+        if middle == 40 || middle == 41 {
+            var charset u64 = 0
+            if value == 48 {
+                charset = 1
+            }
+            if value == 65 {
+                charset = 2
+            }
+            if middle == 40 {
+                self.g0 = charset
+            }
+            if middle == 41 {
+                self.g1 = charset
+            }
+            return
+        }
+        if middle == 35 && value == 56 {
+            self.alignmentTest()
+            return
+        }
+        if middle != 0 return
+        if value == 55 {
+            self.saveCursor()
+            return
+        }
+        if value == 56 {
+            self.restoreCursor()
+            return
+        }
+        if value == 68 {
+            self.index()
+            return
+        }
+        if value == 69 {
+            self.index()
+            self.column = 0
+            return
+        }
+        if value == 72 {
+            self.tabs.Set(self.column, 1)
+            return
+        }
+        if value == 77 {
+            self.reverseIndex()
+            return
+        }
+        if value == 99 {
+            self.Reset()
+            return
+        }
+        if value == 61 {
+            self.applicationKeypad = true
+            return
+        }
+        if value == 62 {
+            self.applicationKeypad = false
+        }
+    }
+
+    fn alignmentTest(&self) void {
+        var row u64 = 0
+        while row < self.screen.rows {
+            var column u64 = 0
+            while column < self.screen.columns {
+                self.screen.Put(row, column, 69)
+                column += 1
+            }
+            row += 1
+        }
+        self.row = 0
+        self.column = 0
+        self.changed(16)
+    }
+
+    fn saveCursor(&self) void {
+        self.saved = savedCursor {
+            row = self.row
+            column = self.column
+            style = self.style
+            origin = self.origin
+            pending = self.pending
+            g0 = self.g0
+            g1 = self.g1
+            shifted = self.shifted
+        }
+    }
+
+    fn restoreCursor(&self) void {
+        const saved = self.saved
+        self.row = if saved.row < self.screen.rows { saved.row } else { self.screen.rows - 1 }
+        self.column = if saved.column < self.screen.columns { saved.column } else { self.screen.columns - 1 }
+        self.setStyle(saved.style)
+        self.origin = saved.origin
+        self.pending = saved.pending
+        self.g0 = saved.g0
+        self.g1 = saved.g1
+        self.shifted = saved.shifted
+    }
+
+    fn moveTo(&self, row u64, column u64) void {
+        var target = row
+        if self.origin {
+            target = row + self.top
+            if target > self.bottom {
+                target = self.bottom
+            }
+        }
+        self.row = if target < self.screen.rows { target } else { self.screen.rows - 1 }
+        self.column = if column < self.screen.columns { column } else { self.screen.columns - 1 }
+        self.pending = false
+    }
+
+    fn eraseDisplay(&self, mode u64) void {
+        if mode == 0 {
+            self.screen.Erase(self.row, self.column, self.screen.columns, self.blank)
+            self.screen.SetWrapped(self.row, false)
+            var row = self.row + 1
+            while row < self.screen.rows {
+                self.screen.ClearRow(row, self.blank)
+                row += 1
+            }
+        }
+        if mode == 1 {
+            var row u64 = 0
+            while row < self.row {
+                self.screen.ClearRow(row, self.blank)
+                row += 1
+            }
+            self.screen.Erase(self.row, 0, self.column + 1, self.blank)
+        }
+        if mode == 2 {
+            var row u64 = 0
+            while row < self.screen.rows {
+                self.screen.ClearRow(row, self.blank)
+                row += 1
+            }
+        }
+        if mode == 3 {
+            self.lines.Clear()
+            self.changed(128)
+        }
+        self.pending = false
+        self.changed(16)
+    }
+
+    fn eraseLine(&self, mode u64) void {
+        if mode == 0 {
+            self.screen.Erase(self.row, self.column, self.screen.columns, self.blank)
+            self.screen.SetWrapped(self.row, false)
+        }
+        if mode == 1 {
+            self.screen.Erase(self.row, 0, self.column + 1, self.blank)
+        }
+        if mode == 2 {
+            self.screen.ClearRow(self.row, self.blank)
+        }
+        self.pending = false
+        self.changed(16)
+    }
+
+    fn csiDispatch(&self, value u64) void {
+        const middle = self.intermediates & 255
+        if self.marker == 63 {
+            self.privateDispatch(value, middle)
+            return
+        }
+        if self.marker == 62 {
+            if value == 99 {
+                self.answer(escapeChar() + "[>1;10;0c")
+            }
+            return
+        }
+        if self.marker == 61 {
+            if value == 99 {
+                self.answer(escapeChar() + "P!|00000000" + escapeChar() + "\\")
+            }
+            return
+        }
+        if self.marker != 0 return
+        if middle == 32 && value == 113 {
+            self.setCursorStyle(self.rawParam(0))
+            return
+        }
+        if middle == 33 && value == 112 {
+            self.softReset()
+            return
+        }
+        if middle == 36 && value == 112 {
+            self.reportMode(self.rawParam(0), false)
+            return
+        }
+        if middle != 0 return
+        const first = self.param(0, 1)
+        if value == 64 {
+            self.screen.InsertCells(self.row, self.column, self.clampColumns(first), self.blank)
+            self.pending = false
+            return
+        }
+        if value == 65 {
+            const floor = if self.row >= self.top { self.top } else { 0 }
+            self.row = if self.row >= floor + first { self.row - first } else { floor }
+            self.pending = false
+            return
+        }
+        if value == 66 || value == 101 {
+            const ceiling = if self.row <= self.bottom { self.bottom } else { self.screen.rows - 1 }
+            self.row = if self.row + first <= ceiling { self.row + first } else { ceiling }
+            self.pending = false
+            return
+        }
+        if value == 67 || value == 97 {
+            self.column = if self.column + first < self.screen.columns { self.column + first } else { self.screen.columns - 1 }
+            self.pending = false
+            return
+        }
+        if value == 68 {
+            self.column = if self.column >= first { self.column - first } else { 0 }
+            self.pending = false
+            return
+        }
+        if value == 69 || value == 70 {
+            if value == 69 {
+                self.row = if self.row + first <= self.bottom { self.row + first } else { self.bottom }
+            }
+            if value == 70 {
+                self.row = if self.row >= self.top + first { self.row - first } else { self.top }
+            }
+            self.column = 0
+            self.pending = false
+            return
+        }
+        if value == 71 || value == 96 {
+            self.column = if first - 1 < self.screen.columns { first - 1 } else { self.screen.columns - 1 }
+            self.pending = false
+            return
+        }
+        if value == 72 || value == 102 {
+            self.moveTo(first - 1, self.param(1, 1) - 1)
+            return
+        }
+        if value == 73 {
+            self.tabForward(first)
+            return
+        }
+        if value == 74 {
+            self.eraseDisplay(self.rawParam(0))
+            return
+        }
+        if value == 75 {
+            self.eraseLine(self.rawParam(0))
+            return
+        }
+        if value == 76 || value == 77 {
+            if self.row < self.top || self.row > self.bottom return
+            const keep = self.top
+            self.top = self.row
+            if value == 76 {
+                self.scrollDown(first)
+            }
+            if value == 77 {
+                const wasAlternate = self.alternate
+                self.alternate = true
+                self.scrollUp(first)
+                self.alternate = wasAlternate
+            }
+            self.top = keep
+            self.column = 0
+            self.pending = false
+            return
+        }
+        if value == 80 {
+            self.screen.DeleteCells(self.row, self.column, self.clampColumns(first), self.blank)
+            self.pending = false
+            return
+        }
+        if value == 83 {
+            self.scrollUp(first)
+            return
+        }
+        if value == 84 {
+            self.scrollDown(first)
+            return
+        }
+        if value == 88 {
+            const end = if self.column + first < self.screen.columns { self.column + first } else { self.screen.columns }
+            self.screen.Erase(self.row, self.column, end, self.blank)
+            self.pending = false
+            return
+        }
+        if value == 90 {
+            self.tabBackward(first)
+            return
+        }
+        if value == 98 {
+            var count u64 = if first > 65535 { 65535 } else { first }
+            while count > 0 {
+                self.print(self.last)
+                count -= 1
+            }
+            return
+        }
+        if value == 99 {
+            if self.rawParam(0) == 0 {
+                self.answer(escapeChar() + "[?62;22c")
+            }
+            return
+        }
+        if value == 100 {
+            self.moveTo(first - 1, self.column)
+            return
+        }
+        if value == 103 {
+            const mode = self.rawParam(0)
+            if mode == 0 {
+                self.tabs.Set(self.column, 0)
+            }
+            if mode == 3 {
+                self.tabs.Fill(0, self.tabs.count, 0)
+            }
+            return
+        }
+        if value == 104 || value == 108 {
+            var index u64 = 0
+            while index < self.paramCount || index == 0 {
+                const mode = self.rawParam(index)
+                if mode == 4 {
+                    self.insert = value == 104
+                }
+                if mode == 20 {
+                    self.newline = value == 104
+                }
+                index += 1
+            }
+            return
+        }
+        if value == 109 {
+            self.graphics()
+            return
+        }
+        if value == 110 {
+            const mode = self.rawParam(0)
+            if mode == 5 {
+                self.answer(escapeChar() + "[0n")
+            }
+            if mode == 6 {
+                const row = if self.origin { self.row - self.top } else { self.row }
+                self.answer(escapeChar() + "[" + format.U64(row + 1) + ";" + format.U64(self.column + 1) + "R")
+            }
+            return
+        }
+        if value == 114 {
+            const top = self.param(0, 1) - 1
+            const bottom = self.param(1, self.screen.rows) - 1
+            if top < bottom && bottom < self.screen.rows {
+                self.top = top
+                self.bottom = bottom
+                self.moveTo(0, 0)
+            }
+            return
+        }
+        if value == 115 {
+            self.saveCursor()
+            return
+        }
+        if value == 116 {
+            self.windowOperation()
+            return
+        }
+        if value == 117 {
+            self.restoreCursor()
+        }
+    }
+
+    fn clampColumns(self, count u64) u64 {
+        const room = self.screen.columns - self.column
+        if count > room return room
+        count
+    }
+
+    fn setCursorStyle(&self, value u64) void {
+        self.blink = value == 0 || value == 1 || value == 3 || value == 5
+        self.shape = .Block
+        if value == 3 || value == 4 {
+            self.shape = .Underline
+        }
+        if value == 5 || value == 6 {
+            self.shape = .Bar
+        }
+        self.changed(16)
+    }
+
+    fn softReset(&self) void {
+        self.cursorVisible = true
+        self.origin = false
+        self.autowrap = true
+        self.insert = false
+        self.applicationCursor = false
+        self.applicationKeypad = false
+        self.top = 0
+        self.bottom = self.screen.rows - 1
+        self.g0 = 0
+        self.g1 = 0
+        self.shifted = false
+        self.setStyle(PlainStyle())
+        self.saved = homeCursor()
+    }
+
+    fn windowOperation(&self) void {
+        const operation = self.rawParam(0)
+        if operation == 18 {
+            self.answer(escapeChar() + "[8;" + format.U64(self.screen.rows) + ";" + format.U64(self.screen.columns) + "t")
+            return
+        }
+        if operation == 14 {
+            self.answer(escapeChar() + "[4;" + format.U64(self.screen.rows * self.cellHeight) + ";" +
+                format.U64(self.screen.columns * self.cellWidth) + "t")
+            return
+        }
+        if operation == 16 {
+            self.answer(escapeChar() + "[6;" + format.U64(self.cellHeight) + ";" + format.U64(self.cellWidth) + "t")
+            return
+        }
+        if operation == 22 {
+            self.titles.PushFront(text.Copy(self.title))
+            if self.titles.Len() > 10 {
+                discard self.titles.PopFront()
+            }
+            return
+        }
+        if operation == 23 {
+            const previous = self.titles.PopFront()
+            match previous {
+                Some(title): {
+                    self.title = text.Copy(title)
+                    self.changed(1)
+                }
+                None: {}
+            }
+        }
+    }
+
+    fn privateDispatch(&self, value u64, middle u64) void {
+        if middle == 36 && value == 112 {
+            self.reportMode(self.rawParam(0), true)
+            return
+        }
+        if value == 74 {
+            self.eraseDisplay(self.rawParam(0))
+            return
+        }
+        if value == 75 {
+            self.eraseLine(self.rawParam(0))
+            return
+        }
+        if value == 110 && self.rawParam(0) == 6 {
+            const row = if self.origin { self.row - self.top } else { self.row }
+            self.answer(escapeChar() + "[?" + format.U64(row + 1) + ";" + format.U64(self.column + 1) + "R")
+            return
+        }
+        if value == 117 {
+            self.answer(escapeChar() + "[?0u")
+            return
+        }
+        if value != 104 && value != 108 return
+        const on = value == 104
+        var index u64 = 0
+        while index < self.paramCount {
+            self.setPrivateMode(self.rawParam(index), on)
+            index += 1
+        }
+    }
+
+    fn setPrivateMode(&self, mode u64, on bool) void {
+        if mode == 1 {
+            self.applicationCursor = on
+            return
+        }
+        if mode == 5 {
+            self.reverse = on
+            self.screen.TouchAll()
+            self.changed(16)
+            return
+        }
+        if mode == 6 {
+            self.origin = on
+            self.moveTo(0, 0)
+            return
+        }
+        if mode == 7 {
+            self.autowrap = on
+            if !on {
+                self.pending = false
+            }
+            return
+        }
+        if mode == 12 {
+            self.blink = on
+            return
+        }
+        if mode == 25 {
+            self.cursorVisible = on
+            self.changed(16)
+            return
+        }
+        if mode == 9 {
+            self.tracking = if on { .Clicks } else { .Off }
+            return
+        }
+        if mode == 1000 {
+            self.tracking = if on { .Presses } else { .Off }
+            return
+        }
+        if mode == 1002 {
+            self.tracking = if on { .Drags } else { .Off }
+            return
+        }
+        if mode == 1003 {
+            self.tracking = if on { .Motion } else { .Off }
+            return
+        }
+        if mode == 1004 {
+            self.focusEvents = on
+            return
+        }
+        if mode == 1005 {
+            self.utf8Mouse = on
+            return
+        }
+        if mode == 1006 {
+            self.sgrMouse = on
+            return
+        }
+        if mode == 1015 {
+            self.urxvtMouse = on
+            return
+        }
+        if mode == 1016 {
+            self.pixelMouse = on
+            return
+        }
+        if mode == 1007 {
+            self.alternateScroll = on
+            return
+        }
+        if mode == 2004 {
+            self.bracketedPaste = on
+            return
+        }
+        if mode == 2026 {
+            self.synchronized = on
+            if !on {
+                self.changed(16)
+            }
+            return
+        }
+        if mode == 47 || mode == 1047 {
+            if on {
+                self.enterAlternate(mode == 1047)
+            }
+            if !on {
+                self.leaveAlternate(mode == 1047)
+            }
+            return
+        }
+        if mode == 1048 {
+            if on {
+                self.saveCursor()
+            }
+            if !on {
+                self.restoreCursor()
+            }
+            return
+        }
+        if mode == 1049 {
+            if on {
+                self.saveCursor()
+                self.enterAlternate(true)
+            }
+            if !on {
+                self.leaveAlternate(true)
+                self.restoreCursor()
+            }
+        }
+    }
+
+    fn enterAlternate(&self, clear bool) void {
+        if self.alternate return
+        self.swapScreens()
+        self.alternate = true
+        if clear {
+            var row u64 = 0
+            while row < self.screen.rows {
+                self.screen.ClearRow(row, self.blank)
+                row += 1
+            }
+        }
+        self.screen.TouchAll()
+        self.changed(16)
+    }
+
+    fn leaveAlternate(&self, clear bool) void {
+        if !self.alternate return
+        if clear {
+            var row u64 = 0
+            while row < self.screen.rows {
+                self.screen.ClearRow(row, 0)
+                row += 1
+            }
+        }
+        self.swapScreens()
+        self.alternate = false
+        self.screen.TouchAll()
+        self.changed(16)
+    }
+
+    fn swapScreens(&self) void {
+        const active = replace self.screen with newScreen(1, 1)
+        const inactive = replace self.other with active
+        self.screen = inactive
+    }
+
+    fn privateModeState(self, mode u64) u64 {
+        var on = false
+        var known = true
+        if mode == 1 {
+            on = self.applicationCursor
+        }
+        if mode == 5 {
+            on = self.reverse
+        }
+        if mode == 6 {
+            on = self.origin
+        }
+        if mode == 7 {
+            on = self.autowrap
+        }
+        if mode == 12 {
+            on = self.blink
+        }
+        if mode == 25 {
+            on = self.cursorVisible
+        }
+        if mode == 1004 {
+            on = self.focusEvents
+        }
+        if mode == 1006 {
+            on = self.sgrMouse
+        }
+        if mode == 2004 {
+            on = self.bracketedPaste
+        }
+        if mode == 2026 {
+            on = self.synchronized
+        }
+        if mode == 47 || mode == 1047 || mode == 1049 {
+            on = self.alternate
+        }
+        if mode == 1000 || mode == 1002 || mode == 1003 || mode == 9 {
+            on = self.trackingMode() == mode
+        }
+        const listed [17]u64 = [1, 5, 6, 7, 9, 12, 25, 47, 1000, 1002, 1003, 1004, 1006, 1047, 1049, 2004, 2026]
+        known = false
+        for entry in listed {
+            if entry == mode {
+                known = true
+            }
+        }
+        if !known return 0
+        if on return 1
+        2
+    }
+
+    fn trackingMode(self) u64 {
+        match self.tracking {
+            Off: 0
+            Clicks: 9
+            Presses: 1000
+            Drags: 1002
+            Motion: 1003
+        }
+    }
+
+    fn reportMode(&self, mode u64, private bool) void {
+        var state u64 = 0
+        if private {
+            state = self.privateModeState(mode)
+        }
+        if !private {
+            if mode == 4 {
+                state = if self.insert { 1 } else { 2 }
+            }
+            if mode == 20 {
+                state = if self.newline { 1 } else { 2 }
+            }
+        }
+        const prefix = if private { escapeChar() + "[?" } else { escapeChar() + "[" }
+        self.answer(prefix + format.U64(mode) + ";" + format.U64(state) + "$y")
+    }
+
+    // Brings the terminal back to the state it started in, keeping the
+    // scrollback.
+    fn Reset(&self) void {
+        if self.alternate {
+            self.leaveAlternate(false)
+        }
+        self.softReset()
+        self.reverse = false
+        self.blink = true
+        self.shape = .Block
+        self.tracking = .Off
+        self.sgrMouse = false
+        self.utf8Mouse = false
+        self.urxvtMouse = false
+        self.pixelMouse = false
+        self.focusEvents = false
+        self.bracketedPaste = false
+        self.synchronized = false
+        self.newline = false
+        self.resetTabs()
+        self.eraseDisplay(2)
+        self.row = 0
+        self.column = 0
+        self.pending = false
+        self.state = .Ground
+        self.changed(64)
+    }
+}
+
+fn escapeChar() String {
+    var builder = text.NewBuilder()
+    discard builder.WriteCodePoint(27)
+    const done = builder.Finish() else { return "" }
+    done
+}

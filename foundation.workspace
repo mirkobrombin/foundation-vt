@@ -1,0 +1,5 @@
+format foundation.workspace/v1
+member vt vt library
+member gtk gtk library
+member vtdemo vtdemo
+member vtbench vtbench

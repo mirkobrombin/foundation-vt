@@ -1,0 +1,163 @@
+package vt
+
+fn cellWide() u64 {
+    2097152
+}
+
+fn cellSpacer() u64 {
+    4194304
+}
+
+fn cellCluster() u64 {
+    8388608
+}
+
+fn cellCode(cell u64) u64 {
+    cell & 2097151
+}
+
+fn cellStyle(cell u64) u64 {
+    cell >> 32
+}
+
+fn cellFlags(cell u64) u64 {
+    cell & 14680064
+}
+
+fn blankWith(style u64) u64 {
+    style << 32
+}
+
+struct screen {
+    columns u64
+    rows u64
+    cells words
+    wrapped words
+    dirty words
+    top u64
+
+    fn Row(self, row u64) u64 {
+        ((self.top + row) % self.rows) * self.columns
+    }
+
+    fn Cell(self, row u64, column u64) u64 {
+        self.cells.Get(self.Row(row) + column)
+    }
+
+    fn Put(&self, row u64, column u64, cell u64) void {
+        const at = self.Row(row) + column
+        self.cells.Set(at, cell)
+        self.dirty.Set(row, 1)
+    }
+
+    fn Wrapped(self, row u64) bool {
+        self.wrapped.Get((self.top + row) % self.rows) == 1
+    }
+
+    fn SetWrapped(&self, row u64, value bool) void {
+        self.wrapped.Set((self.top + row) % self.rows, if value { 1 } else { 0 })
+    }
+
+    fn Touch(&self, row u64) void {
+        self.dirty.Set(row, 1)
+    }
+
+    fn TouchAll(&self) void {
+        self.dirty.Fill(0, self.rows, 1)
+    }
+
+    fn Erase(&self, row u64, from u64, to u64, blank u64) void {
+        if from >= to return
+        self.cells.Fill(self.Row(row) + from, to - from, blank)
+        self.dirty.Set(row, 1)
+    }
+
+    fn ClearRow(&self, row u64, blank u64) void {
+        self.Erase(row, 0, self.columns, blank)
+        self.SetWrapped(row, false)
+    }
+
+    fn CopyRow(&self, from u64, to u64) void {
+        self.cells.Move(self.Row(from), self.Row(to), self.columns)
+        self.SetWrapped(to, self.Wrapped(from))
+        self.dirty.Set(to, 1)
+    }
+
+    fn RotateUp(&self) void {
+        self.top = (self.top + 1) % self.rows
+        self.TouchAll()
+    }
+
+    fn ScrollUp(&self, first u64, last u64, count u64, blank u64) void {
+        var row = first
+        while row + count <= last {
+            self.CopyRow(row + count, row)
+            row += 1
+        }
+        while row <= last {
+            self.ClearRow(row, blank)
+            row += 1
+        }
+    }
+
+    fn ScrollDown(&self, first u64, last u64, count u64, blank u64) void {
+        var row = last
+        while row >= first + count {
+            self.CopyRow(row - count, row)
+            if row == 0 break
+            row -= 1
+        }
+        var cleared = first
+        while cleared < first + count && cleared <= last {
+            self.ClearRow(cleared, blank)
+            cleared += 1
+        }
+    }
+
+    fn InsertCells(&self, row u64, column u64, count u64, blank u64) void {
+        const base = self.Row(row)
+        const moved = self.columns - column - count
+        if column + count < self.columns {
+            self.cells.Move(base + column, base + column + count, moved)
+            self.cells.Fill(base + column, count, blank)
+        }
+        if column + count >= self.columns {
+            self.cells.Fill(base + column, self.columns - column, blank)
+        }
+        self.dirty.Set(row, 1)
+    }
+
+    fn DeleteCells(&self, row u64, column u64, count u64, blank u64) void {
+        const base = self.Row(row)
+        if column + count < self.columns {
+            const moved = self.columns - column - count
+            self.cells.Move(base + column + count, base + column, moved)
+            self.cells.Fill(base + self.columns - count, count, blank)
+        }
+        if column + count >= self.columns {
+            self.cells.Fill(base + column, self.columns - column, blank)
+        }
+        self.dirty.Set(row, 1)
+    }
+
+    fn Used(self, row u64) u64 {
+        const base = self.Row(row)
+        var length = self.columns
+        while length > 0 {
+            if self.cells.Get(base + length - 1) != 0 break
+            length -= 1
+        }
+        length
+    }
+}
+
+fn newScreen(columns u64, rows u64) screen {
+    screen {
+        columns = columns
+        rows = rows
+        cells = newWords(columns * rows)
+        wrapped = newWords(rows)
+        dirty = newWords(rows)
+        top = 0
+    }
+}
