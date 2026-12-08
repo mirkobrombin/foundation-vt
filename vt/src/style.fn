@@ -2,19 +2,28 @@ package vt
 
 // How text is underlined.
 enum Underline {
+    // No underline.
     None
+    // One straight line.
     Single
+    // Two straight lines.
     Double
+    // A wavy line.
     Curly
+    // A dotted line.
     Dotted
+    // A dashed line.
     Dashed
 }
 
 // A colour as the terminal stores it: the default, a palette entry or an
 // exact RGB value.
 enum Color {
+    // The colour the terminal uses when none is set.
     Default
+    // An entry of the 256 colour palette.
     Palette(u8)
+    // An exact colour packed as 0xRRGGBB.
     Rgb(u32)
 }
 
@@ -123,9 +132,10 @@ fn packColors(style Style) u64 {
 }
 
 fn packRest(style Style) u64 {
-    const flags = flag(style.Bold, 0) | flag(style.Dim, 1) | flag(style.Italic, 2) |
-        (underlineBits(style.Underline) << 3) | flag(style.Blink, 6) |
-        flag(style.Inverse, 7) | flag(style.Hidden, 8) | flag(style.Strike, 9) |
+    const flags = flag(style.Bold, 0) | flag(style.Dim, 1) |
+        flag(style.Italic, 2) | (underlineBits(style.Underline) << 3) |
+        flag(style.Blink, 6) | flag(style.Inverse, 7) |
+        flag(style.Hidden, 8) | flag(style.Strike, 9) |
         flag(style.Overline, 10)
     colorBits(style.Decoration) | (flags << 32)
 }
@@ -192,7 +202,11 @@ struct styles {
         var id u64 = 1
         while id <= self.count {
             const at = id * 3
-            var slot = mix(self.table.Get(at), self.table.Get(at + 1), self.table.Get(at + 2)) &
+            var slot = mix(
+                self.table.Get(at),
+                self.table.Get(at + 1),
+                self.table.Get(at + 2)
+            ) &
                 (size - 1)
             while bigger.Get(slot) != 0 {
                 slot = (slot + 1) & (size - 1)
@@ -206,7 +220,11 @@ struct styles {
     fn Look(self, id u64) Style {
         if id == 0 || id > self.count return PlainStyle()
         const at = id * 3
-        unpackStyle(self.table.Get(at), self.table.Get(at + 1), self.table.Get(at + 2))
+        unpackStyle(
+            self.table.Get(at),
+            self.table.Get(at + 1),
+            self.table.Get(at + 2)
+        )
     }
 
     fn Background(self, id u64) Color {

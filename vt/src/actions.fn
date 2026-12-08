@@ -101,7 +101,8 @@ methods Terminal {
     fn resetTabs(&self) void {
         var column u64 = 0
         while column < self.tabs.count {
-            self.tabs.Set(column, if column % 8 == 0 && column > 0 { 1 } else { 0 })
+            const stop = column % 8 == 0 && column > 0
+            self.tabs.Set(column, if stop { 1 } else { 0 })
             column += 1
         }
     }
@@ -141,13 +142,7 @@ methods Terminal {
             return
         }
         if value == 8 {
-            if self.pending {
-                self.pending = false
-                return
-            }
-            if self.column > 0 {
-                self.column -= 1
-            }
+            self.backspace()
             return
         }
         if value == 9 {
@@ -155,10 +150,7 @@ methods Terminal {
             return
         }
         if value == 10 || value == 11 || value == 12 {
-            self.index()
-            if self.newline {
-                self.column = 0
-            }
+            self.lineFeed()
             return
         }
         if value == 13 {
@@ -166,12 +158,25 @@ methods Terminal {
             self.pending = false
             return
         }
-        if value == 14 {
-            self.shifted = true
+        if value == 14 || value == 15 {
+            self.shifted = value == 14
+        }
+    }
+
+    fn backspace(&self) void {
+        if self.pending {
+            self.pending = false
             return
         }
-        if value == 15 {
-            self.shifted = false
+        if self.column > 0 {
+            self.column -= 1
+        }
+    }
+
+    fn lineFeed(&self) void {
+        self.index()
+        if self.newline {
+            self.column = 0
         }
     }
 
@@ -179,7 +184,8 @@ methods Terminal {
         var left = count
         while left > 0 && self.column + 1 < self.screen.columns {
             self.column += 1
-            while self.column + 1 < self.screen.columns && self.tabs.Get(self.column) == 0 {
+            while self.column + 1 < self.screen.columns &&
+                self.tabs.Get(self.column) == 0 {
                 self.column += 1
             }
             left -= 1
@@ -200,10 +206,19 @@ methods Terminal {
     }
 
     fn scrollUp(&self, count u64) void {
-        var left = if count > self.bottom - self.top + 1 { self.bottom - self.top + 1 } else { count }
+        var left = if count > self.bottom - self.top + 1 {
+            self.bottom - self.top + 1
+        } else {
+            count
+        }
         while left > 0 {
             if self.top == 0 && !self.alternate {
-                self.lines.Push(self.screen.cells, self.screen.Row(0), self.screen.columns, self.screen.Wrapped(0))
+                self.lines.Push(
+                    self.screen.cells,
+                    self.screen.Row(0),
+                    self.screen.columns,
+                    self.screen.Wrapped(0)
+                )
                 self.scrolled += 1
             }
             if self.top == 0 && self.bottom == self.screen.rows - 1 {
@@ -220,7 +235,12 @@ methods Terminal {
 
     fn scrollDown(&self, count u64) void {
         const limit = self.bottom - self.top + 1
-        self.screen.ScrollDown(self.top, self.bottom, if count > limit { limit } else { count }, self.blank)
+        self.screen.ScrollDown(
+            self.top,
+            self.bottom,
+            if count > limit { limit } else { count },
+            self.blank
+        )
         self.changed(16)
     }
 
@@ -247,19 +267,24 @@ methods Terminal {
     }
 
     fn print(&self, input u64) void {
-        var code = input
-        const charset = if self.shifted { self.g1 } else { self.g0 }
-        if charset == 1 {
-            code = decGraphics(code)
-        }
-        if charset == 2 && code == 35 {
-            code = 163
-        }
+        const code = self.translate(input)
         const size = wide64(self.width.Of(low32(code)))
         if size == 0 {
             self.combine(code)
             return
         }
+        self.wrapBefore(size)
+        self.place(code, size)
+    }
+
+    fn translate(self, code u64) u64 {
+        const charset = if self.shifted { self.g1 } else { self.g0 }
+        if charset == 1 return decGraphics(code)
+        if charset == 2 && code == 35 return 163
+        code
+    }
+
+    fn wrapBefore(&self, size u64) void {
         if self.pending && self.autowrap {
             self.screen.SetWrapped(self.row, true)
             self.index()
@@ -267,17 +292,20 @@ methods Terminal {
         }
         self.pending = false
         const columns = self.screen.columns
-        if size == 2 && self.column + 1 >= columns {
-            if !self.autowrap {
-                self.column = if columns >= 2 { columns - 2 } else { 0 }
-            }
-            if self.autowrap && columns >= 2 {
-                self.screen.Put(self.row, self.column, self.blank)
-                self.screen.SetWrapped(self.row, true)
-                self.index()
-                self.column = 0
-            }
+        if size != 2 || self.column + 1 < columns return
+        if !self.autowrap {
+            self.column = if columns >= 2 { columns - 2 } else { 0 }
         }
+        if self.autowrap && columns >= 2 {
+            self.screen.Put(self.row, self.column, self.blank)
+            self.screen.SetWrapped(self.row, true)
+            self.index()
+            self.column = 0
+        }
+    }
+
+    fn place(&self, code u64, size u64) void {
+        const columns = self.screen.columns
         if self.insert {
             self.screen.InsertCells(self.row, self.column, size, self.blank)
         }
@@ -319,7 +347,7 @@ methods Terminal {
             var offset u64 = 0
             while offset < count {
                 var value u64 = 0
-                // SAFETY: at + offset stays below end, inside the caller's buffer.
+                // SAFETY: at + offset stays below end, in the caller's buffer.
                 unsafe {
                     value = u64.From(*(address + usize.From(at + offset)))
                 }
@@ -327,7 +355,7 @@ methods Terminal {
                 offset += 1
             }
             self.screen.Touch(self.row)
-            // SAFETY: count is at least one, so the last byte is inside the run.
+            // SAFETY: count is at least one, so the last byte is in the run.
             unsafe {
                 self.last = u64.From(*(address + usize.From(at + count - 1)))
             }
@@ -363,14 +391,23 @@ methods Terminal {
             cell = self.screen.Cell(self.row, column)
         }
         if cellCode(cell) == 0 && (cell & cellCluster()) == 0 return
-        const base = if (cell & cellCluster()) != 0 { cellCode(cell) + 1114112 } else { cellCode(cell) }
+        const base = if (cell & cellCluster()) != 0 {
+            cellCode(cell) + 1114112
+        } else {
+            cellCode(cell)
+        }
         const id = self.cluster(base, mark)
         const keep = cell & (cellWide() | 18446744069414584320)
         var updated = keep | cellCluster() | id
-        if mark == 65039 && (cell & cellWide()) == 0 && column + 1 < self.screen.columns {
+        if mark == 65039 && (cell & cellWide()) == 0 &&
+            column + 1 < self.screen.columns {
             updated = updated | cellWide()
             self.unpair(self.row, column + 1)
-            self.screen.Put(self.row, column + 1, (cell & 18446744069414584320) | cellSpacer())
+            self.screen.Put(
+                self.row,
+                column + 1,
+                (cell & 18446744069414584320) | cellSpacer()
+            )
             if !self.pending {
                 self.column += 1
                 if self.column >= self.screen.columns {
@@ -388,7 +425,8 @@ methods Terminal {
         while true {
             const found = self.clusterIndex.Get(slot)
             if found == 0 break
-            if self.clusters.Get((found - 1) * 2) == parent && self.clusters.Get((found - 1) * 2 + 1) == mark {
+            if self.clusters.Get((found - 1) * 2) == parent &&
+                self.clusters.Get((found - 1) * 2 + 1) == mark {
                 return found - 1
             }
             slot = (slot + 1) & (size - 1)
@@ -413,7 +451,11 @@ methods Terminal {
         var bigger = newWords(size)
         var id u64 = 0
         while id < self.clusterCount {
-            var slot = mix(self.clusters.Get(id * 2), self.clusters.Get(id * 2 + 1), 7) & (size - 1)
+            var slot = mix(
+                self.clusters.Get(id * 2),
+                self.clusters.Get(id * 2 + 1),
+                7
+            ) & (size - 1)
             while bigger.Get(slot) != 0 {
                 slot = (slot + 1) & (size - 1)
             }
@@ -426,19 +468,7 @@ methods Terminal {
     fn escapeDispatch(&self, value u64) void {
         const middle = self.intermediates & 255
         if middle == 40 || middle == 41 {
-            var charset u64 = 0
-            if value == 48 {
-                charset = 1
-            }
-            if value == 65 {
-                charset = 2
-            }
-            if middle == 40 {
-                self.g0 = charset
-            }
-            if middle == 41 {
-                self.g1 = charset
-            }
+            self.designate(middle, value)
             return
         }
         if middle == 35 && value == 56 {
@@ -446,41 +476,60 @@ methods Terminal {
             return
         }
         if middle != 0 return
+        if self.escapeCursor(value) return
+        self.escapeMode(value)
+    }
+
+    fn designate(&self, middle u64, value u64) void {
+        var charset u64 = 0
+        if value == 48 {
+            charset = 1
+        }
+        if value == 65 {
+            charset = 2
+        }
+        if middle == 40 {
+            self.g0 = charset
+        }
+        if middle == 41 {
+            self.g1 = charset
+        }
+    }
+
+    fn escapeCursor(&self, value u64) bool {
         if value == 55 {
             self.saveCursor()
-            return
+            return true
         }
         if value == 56 {
             self.restoreCursor()
-            return
+            return true
         }
-        if value == 68 {
+        if value == 68 || value == 69 {
             self.index()
-            return
-        }
-        if value == 69 {
-            self.index()
-            self.column = 0
-            return
-        }
-        if value == 72 {
-            self.tabs.Set(self.column, 1)
-            return
+            if value == 69 {
+                self.column = 0
+            }
+            return true
         }
         if value == 77 {
             self.reverseIndex()
+            return true
+        }
+        false
+    }
+
+    fn escapeMode(&self, value u64) void {
+        if value == 72 {
+            self.tabs.Set(self.column, 1)
             return
         }
         if value == 99 {
             self.Reset()
             return
         }
-        if value == 61 {
-            self.applicationKeypad = true
-            return
-        }
-        if value == 62 {
-            self.applicationKeypad = false
+        if value == 61 || value == 62 {
+            self.applicationKeypad = value == 61
         }
     }
 
@@ -514,8 +563,16 @@ methods Terminal {
 
     fn restoreCursor(&self) void {
         const saved = self.saved
-        self.row = if saved.row < self.screen.rows { saved.row } else { self.screen.rows - 1 }
-        self.column = if saved.column < self.screen.columns { saved.column } else { self.screen.columns - 1 }
+        self.row = if saved.row < self.screen.rows {
+            saved.row
+        } else {
+            self.screen.rows - 1
+        }
+        self.column = if saved.column < self.screen.columns {
+            saved.column
+        } else {
+            self.screen.columns - 1
+        }
         self.setStyle(saved.style)
         self.origin = saved.origin
         self.pending = saved.pending
@@ -532,14 +589,27 @@ methods Terminal {
                 target = self.bottom
             }
         }
-        self.row = if target < self.screen.rows { target } else { self.screen.rows - 1 }
-        self.column = if column < self.screen.columns { column } else { self.screen.columns - 1 }
+        self.row = if target < self.screen.rows {
+            target
+        } else {
+            self.screen.rows - 1
+        }
+        self.column = if column < self.screen.columns {
+            column
+        } else {
+            self.screen.columns - 1
+        }
         self.pending = false
     }
 
     fn eraseDisplay(&self, mode u64) void {
         if mode == 0 {
-            self.screen.Erase(self.row, self.column, self.screen.columns, self.blank)
+            self.screen.Erase(
+                self.row,
+                self.column,
+                self.screen.columns,
+                self.blank
+            )
             self.screen.SetWrapped(self.row, false)
             var row = self.row + 1
             while row < self.screen.rows {
@@ -572,7 +642,12 @@ methods Terminal {
 
     fn eraseLine(&self, mode u64) void {
         if mode == 0 {
-            self.screen.Erase(self.row, self.column, self.screen.columns, self.blank)
+            self.screen.Erase(
+                self.row,
+                self.column,
+                self.screen.columns,
+                self.blank
+            )
             self.screen.SetWrapped(self.row, false)
         }
         if mode == 1 {
@@ -587,23 +662,36 @@ methods Terminal {
 
     fn csiDispatch(&self, value u64) void {
         const middle = self.intermediates & 255
+        if self.marker != 0 {
+            self.markedDispatch(value, middle)
+            return
+        }
+        if middle != 0 {
+            self.intermediateDispatch(value, middle)
+            return
+        }
+        const first = self.param(0, 1)
+        if self.csiMove(value, first) return
+        if self.csiEdit(value, first) return
+        if self.csiTabsAndRepeat(value, first) return
+        self.csiModes(value)
+    }
+
+    fn markedDispatch(&self, value u64, middle u64) void {
         if self.marker == 63 {
             self.privateDispatch(value, middle)
             return
         }
+        if value != 99 return
         if self.marker == 62 {
-            if value == 99 {
-                self.answer(escapeChar() + "[>1;10;0c")
-            }
-            return
+            self.answer(escapeChar() + "[>1;10;0c")
         }
         if self.marker == 61 {
-            if value == 99 {
-                self.answer(escapeChar() + "P!|00000000" + escapeChar() + "\\")
-            }
-            return
+            self.answer(escapeChar() + "P!|00000000" + escapeChar() + "\\")
         }
-        if self.marker != 0 return
+    }
+
+    fn intermediateDispatch(&self, value u64, middle u64) void {
         if middle == 32 && value == 113 {
             self.setCursorStyle(self.rawParam(0))
             return
@@ -614,175 +702,120 @@ methods Terminal {
         }
         if middle == 36 && value == 112 {
             self.reportMode(self.rawParam(0), false)
-            return
         }
-        if middle != 0 return
-        const first = self.param(0, 1)
-        if value == 64 {
-            self.screen.InsertCells(self.row, self.column, self.clampColumns(first), self.blank)
-            self.pending = false
-            return
-        }
+    }
+
+    fn csiMove(&self, value u64, first u64) bool {
         if value == 65 {
-            const floor = if self.row >= self.top { self.top } else { 0 }
-            self.row = if self.row >= floor + first { self.row - first } else { floor }
-            self.pending = false
-            return
+            self.cursorUp(first)
+            return true
         }
         if value == 66 || value == 101 {
-            const ceiling = if self.row <= self.bottom { self.bottom } else { self.screen.rows - 1 }
-            self.row = if self.row + first <= ceiling { self.row + first } else { ceiling }
-            self.pending = false
-            return
+            self.cursorDown(first)
+            return true
         }
         if value == 67 || value == 97 {
-            self.column = if self.column + first < self.screen.columns { self.column + first } else { self.screen.columns - 1 }
-            self.pending = false
-            return
+            self.cursorForward(first)
+            return true
         }
         if value == 68 {
-            self.column = if self.column >= first { self.column - first } else { 0 }
-            self.pending = false
-            return
+            self.cursorBack(first)
+            return true
         }
         if value == 69 || value == 70 {
-            if value == 69 {
-                self.row = if self.row + first <= self.bottom { self.row + first } else { self.bottom }
-            }
-            if value == 70 {
-                self.row = if self.row >= self.top + first { self.row - first } else { self.top }
-            }
-            self.column = 0
-            self.pending = false
-            return
+            self.lineMove(value == 69, first)
+            return true
         }
         if value == 71 || value == 96 {
-            self.column = if first - 1 < self.screen.columns { first - 1 } else { self.screen.columns - 1 }
-            self.pending = false
-            return
+            self.columnTo(first)
+            return true
         }
         if value == 72 || value == 102 {
             self.moveTo(first - 1, self.param(1, 1) - 1)
-            return
+            return true
         }
-        if value == 73 {
-            self.tabForward(first)
-            return
+        false
+    }
+
+    fn csiEdit(&self, value u64, first u64) bool {
+        if value == 64 {
+            const count = self.clampColumns(first)
+            self.screen.InsertCells(self.row, self.column, count, self.blank)
+            self.pending = false
+            return true
+        }
+        if value == 80 {
+            const count = self.clampColumns(first)
+            self.screen.DeleteCells(self.row, self.column, count, self.blank)
+            self.pending = false
+            return true
         }
         if value == 74 {
             self.eraseDisplay(self.rawParam(0))
-            return
+            return true
         }
         if value == 75 {
             self.eraseLine(self.rawParam(0))
-            return
+            return true
         }
         if value == 76 || value == 77 {
-            if self.row < self.top || self.row > self.bottom return
-            const keep = self.top
-            self.top = self.row
-            if value == 76 {
-                self.scrollDown(first)
-            }
-            if value == 77 {
-                const wasAlternate = self.alternate
-                self.alternate = true
-                self.scrollUp(first)
-                self.alternate = wasAlternate
-            }
-            self.top = keep
-            self.column = 0
-            self.pending = false
-            return
-        }
-        if value == 80 {
-            self.screen.DeleteCells(self.row, self.column, self.clampColumns(first), self.blank)
-            self.pending = false
-            return
-        }
-        if value == 83 {
-            self.scrollUp(first)
-            return
-        }
-        if value == 84 {
-            self.scrollDown(first)
-            return
+            self.regionLines(value == 76, first)
+            return true
         }
         if value == 88 {
-            const end = if self.column + first < self.screen.columns { self.column + first } else { self.screen.columns }
-            self.screen.Erase(self.row, self.column, end, self.blank)
-            self.pending = false
-            return
+            self.eraseCharacters(first)
+            return true
+        }
+        false
+    }
+
+    fn csiTabsAndRepeat(&self, value u64, first u64) bool {
+        if value == 73 {
+            self.tabForward(first)
+            return true
         }
         if value == 90 {
             self.tabBackward(first)
-            return
+            return true
+        }
+        if value == 83 {
+            self.scrollUp(first)
+            return true
+        }
+        if value == 84 {
+            self.scrollDown(first)
+            return true
         }
         if value == 98 {
-            var count u64 = if first > 65535 { 65535 } else { first }
-            while count > 0 {
-                self.print(self.last)
-                count -= 1
-            }
-            return
-        }
-        if value == 99 {
-            if self.rawParam(0) == 0 {
-                self.answer(escapeChar() + "[?62;22c")
-            }
-            return
+            self.repeatLast(first)
+            return true
         }
         if value == 100 {
             self.moveTo(first - 1, self.column)
-            return
+            return true
         }
         if value == 103 {
-            const mode = self.rawParam(0)
-            if mode == 0 {
-                self.tabs.Set(self.column, 0)
-            }
-            if mode == 3 {
-                self.tabs.Fill(0, self.tabs.count, 0)
-            }
+            self.clearTabs(self.rawParam(0))
+            return true
+        }
+        false
+    }
+
+    fn csiModes(&self, value u64) void {
+        if value == 104 || value == 108 {
+            self.setModes(value == 104)
             return
         }
-        if value == 104 || value == 108 {
-            var index u64 = 0
-            while index < self.paramCount || index == 0 {
-                const mode = self.rawParam(index)
-                if mode == 4 {
-                    self.insert = value == 104
-                }
-                if mode == 20 {
-                    self.newline = value == 104
-                }
-                index += 1
-            }
+        if value == 99 || value == 110 {
+            self.deviceReport(value)
             return
         }
         if value == 109 {
             self.graphics()
             return
         }
-        if value == 110 {
-            const mode = self.rawParam(0)
-            if mode == 5 {
-                self.answer(escapeChar() + "[0n")
-            }
-            if mode == 6 {
-                const row = if self.origin { self.row - self.top } else { self.row }
-                self.answer(escapeChar() + "[" + format.U64(row + 1) + ";" + format.U64(self.column + 1) + "R")
-            }
-            return
-        }
         if value == 114 {
-            const top = self.param(0, 1) - 1
-            const bottom = self.param(1, self.screen.rows) - 1
-            if top < bottom && bottom < self.screen.rows {
-                self.top = top
-                self.bottom = bottom
-                self.moveTo(0, 0)
-            }
+            self.setMargins()
             return
         }
         if value == 115 {
@@ -795,6 +828,156 @@ methods Terminal {
         }
         if value == 117 {
             self.restoreCursor()
+        }
+    }
+
+    fn cursorUp(&self, count u64) void {
+        const floor = if self.row >= self.top { self.top } else { 0 }
+        self.row = if self.row >= floor + count {
+            self.row - count
+        } else {
+            floor
+        }
+        self.pending = false
+    }
+
+    fn cursorDown(&self, count u64) void {
+        const ceiling = if self.row <= self.bottom {
+            self.bottom
+        } else {
+            self.screen.rows - 1
+        }
+        self.row = if self.row + count <= ceiling {
+            self.row + count
+        } else {
+            ceiling
+        }
+        self.pending = false
+    }
+
+    fn cursorForward(&self, count u64) void {
+        self.column = if self.column + count < self.screen.columns {
+            self.column + count
+        } else {
+            self.screen.columns - 1
+        }
+        self.pending = false
+    }
+
+    fn cursorBack(&self, count u64) void {
+        self.column = if self.column >= count { self.column - count } else { 0 }
+        self.pending = false
+    }
+
+    fn lineMove(&self, down bool, count u64) void {
+        if down {
+            self.row = if self.row + count <= self.bottom {
+                self.row + count
+            } else {
+                self.bottom
+            }
+        }
+        if !down {
+            self.row = if self.row >= self.top + count {
+                self.row - count
+            } else {
+                self.top
+            }
+        }
+        self.column = 0
+        self.pending = false
+    }
+
+    fn columnTo(&self, column u64) void {
+        self.column = if column - 1 < self.screen.columns {
+            column - 1
+        } else {
+            self.screen.columns - 1
+        }
+        self.pending = false
+    }
+
+    fn regionLines(&self, insert bool, count u64) void {
+        if self.row < self.top || self.row > self.bottom return
+        const keep = self.top
+        self.top = self.row
+        if insert {
+            self.scrollDown(count)
+        }
+        if !insert {
+            const wasAlternate = self.alternate
+            self.alternate = true
+            self.scrollUp(count)
+            self.alternate = wasAlternate
+        }
+        self.top = keep
+        self.column = 0
+        self.pending = false
+    }
+
+    fn eraseCharacters(&self, count u64) void {
+        const end = if self.column + count < self.screen.columns {
+            self.column + count
+        } else {
+            self.screen.columns
+        }
+        self.screen.Erase(self.row, self.column, end, self.blank)
+        self.pending = false
+    }
+
+    fn repeatLast(&self, times u64) void {
+        var count u64 = if times > 65535 { 65535 } else { times }
+        while count > 0 {
+            self.print(self.last)
+            count -= 1
+        }
+    }
+
+    fn clearTabs(&self, mode u64) void {
+        if mode == 0 {
+            self.tabs.Set(self.column, 0)
+        }
+        if mode == 3 {
+            self.tabs.Fill(0, self.tabs.count, 0)
+        }
+    }
+
+    fn setModes(&self, on bool) void {
+        var index u64 = 0
+        while index < self.paramCount || index == 0 {
+            const mode = self.rawParam(index)
+            if mode == 4 {
+                self.insert = on
+            }
+            if mode == 20 {
+                self.newline = on
+            }
+            index += 1
+        }
+    }
+
+    fn deviceReport(&self, value u64) void {
+        const mode = self.rawParam(0)
+        if value == 99 && mode == 0 {
+            self.answer(escapeChar() + "[?62;22c")
+        }
+        if value == 110 && mode == 5 {
+            self.answer(escapeChar() + "[0n")
+        }
+        if value == 110 && mode == 6 {
+            const row = if self.origin { self.row - self.top } else { self.row }
+            self.answer(escapeChar() + "[" + format.U64(row + 1) + ";" +
+                format.U64(self.column + 1) + "R")
+        }
+    }
+
+    fn setMargins(&self) void {
+        const top = self.param(0, 1) - 1
+        const bottom = self.param(1, self.screen.rows) - 1
+        if top < bottom && bottom < self.screen.rows {
+            self.top = top
+            self.bottom = bottom
+            self.moveTo(0, 0)
         }
     }
 
@@ -835,16 +1018,19 @@ methods Terminal {
     fn windowOperation(&self) void {
         const operation = self.rawParam(0)
         if operation == 18 {
-            self.answer(escapeChar() + "[8;" + format.U64(self.screen.rows) + ";" + format.U64(self.screen.columns) + "t")
+            self.answer(escapeChar() + "[8;" + format.U64(self.screen.rows) +
+                ";" + format.U64(self.screen.columns) + "t")
             return
         }
         if operation == 14 {
-            self.answer(escapeChar() + "[4;" + format.U64(self.screen.rows * self.cellHeight) + ";" +
+            self.answer(escapeChar() + "[4;" +
+                format.U64(self.screen.rows * self.cellHeight) + ";" +
                 format.U64(self.screen.columns * self.cellWidth) + "t")
             return
         }
         if operation == 16 {
-            self.answer(escapeChar() + "[6;" + format.U64(self.cellHeight) + ";" + format.U64(self.cellWidth) + "t")
+            self.answer(escapeChar() + "[6;" + format.U64(self.cellHeight) +
+                ";" + format.U64(self.cellWidth) + "t")
             return
         }
         if operation == 22 {
@@ -881,7 +1067,8 @@ methods Terminal {
         }
         if value == 110 && self.rawParam(0) == 6 {
             const row = if self.origin { self.row - self.top } else { self.row }
-            self.answer(escapeChar() + "[?" + format.U64(row + 1) + ";" + format.U64(self.column + 1) + "R")
+            self.answer(escapeChar() + "[?" + format.U64(row + 1) + ";" +
+                format.U64(self.column + 1) + "R")
             return
         }
         if value == 117 {
@@ -898,115 +1085,127 @@ methods Terminal {
     }
 
     fn setPrivateMode(&self, mode u64, on bool) void {
+        if self.setScreenMode(mode, on) return
+        if self.setMouseMode(mode, on) return
+        if self.setInputMode(mode, on) return
+        self.setScreenBuffer(mode, on)
+    }
+
+    fn setScreenMode(&self, mode u64, on bool) bool {
         if mode == 1 {
             self.applicationCursor = on
-            return
+            return true
         }
         if mode == 5 {
             self.reverse = on
             self.screen.TouchAll()
             self.changed(16)
-            return
+            return true
         }
         if mode == 6 {
             self.origin = on
             self.moveTo(0, 0)
-            return
+            return true
         }
         if mode == 7 {
             self.autowrap = on
-            if !on {
-                self.pending = false
-            }
-            return
+            self.pending = self.pending && on
+            return true
         }
         if mode == 12 {
             self.blink = on
-            return
+            return true
         }
         if mode == 25 {
             self.cursorVisible = on
             self.changed(16)
-            return
+            return true
         }
-        if mode == 9 {
-            self.tracking = if on { .Clicks } else { .Off }
-            return
-        }
-        if mode == 1000 {
-            self.tracking = if on { .Presses } else { .Off }
-            return
-        }
-        if mode == 1002 {
-            self.tracking = if on { .Drags } else { .Off }
-            return
-        }
-        if mode == 1003 {
-            self.tracking = if on { .Motion } else { .Off }
-            return
+        false
+    }
+
+    fn setMouseMode(&self, mode u64, on bool) bool {
+        if mode == 9 || mode == 1000 || mode == 1002 || mode == 1003 {
+            self.tracking = if on { trackingFor(mode) } else {.Off }
+            return true
         }
         if mode == 1004 {
             self.focusEvents = on
-            return
+            return true
         }
         if mode == 1005 {
             self.utf8Mouse = on
-            return
+            return true
         }
         if mode == 1006 {
             self.sgrMouse = on
-            return
+            return true
         }
         if mode == 1015 {
             self.urxvtMouse = on
-            return
+            return true
         }
         if mode == 1016 {
             self.pixelMouse = on
-            return
+            return true
         }
+        false
+    }
+
+    fn setInputMode(&self, mode u64, on bool) bool {
         if mode == 1007 {
             self.alternateScroll = on
-            return
+            return true
         }
         if mode == 2004 {
             self.bracketedPaste = on
-            return
+            return true
         }
         if mode == 2026 {
             self.synchronized = on
             if !on {
                 self.changed(16)
             }
-            return
+            return true
         }
+        false
+    }
+
+    fn setScreenBuffer(&self, mode u64, on bool) void {
         if mode == 47 || mode == 1047 {
-            if on {
-                self.enterAlternate(mode == 1047)
-            }
-            if !on {
-                self.leaveAlternate(mode == 1047)
-            }
+            self.toggleAlternate(on, mode == 1047)
             return
         }
         if mode == 1048 {
-            if on {
-                self.saveCursor()
-            }
-            if !on {
-                self.restoreCursor()
-            }
+            self.toggleSaved(on)
             return
         }
-        if mode == 1049 {
-            if on {
-                self.saveCursor()
-                self.enterAlternate(true)
-            }
-            if !on {
-                self.leaveAlternate(true)
-                self.restoreCursor()
-            }
+        if mode != 1049 return
+        if on {
+            self.saveCursor()
+            self.enterAlternate(true)
+        }
+        if !on {
+            self.leaveAlternate(true)
+            self.restoreCursor()
+        }
+    }
+
+    fn toggleAlternate(&self, on bool, clear bool) void {
+        if on {
+            self.enterAlternate(clear)
+        }
+        if !on {
+            self.leaveAlternate(clear)
+        }
+    }
+
+    fn toggleSaved(&self, on bool) void {
+        if on {
+            self.saveCursor()
+        }
+        if !on {
+            self.restoreCursor()
         }
     }
 
@@ -1047,54 +1246,31 @@ methods Terminal {
     }
 
     fn privateModeState(self, mode u64) u64 {
-        var on = false
-        var known = true
-        if mode == 1 {
-            on = self.applicationCursor
-        }
-        if mode == 5 {
-            on = self.reverse
-        }
-        if mode == 6 {
-            on = self.origin
-        }
-        if mode == 7 {
-            on = self.autowrap
-        }
-        if mode == 12 {
-            on = self.blink
-        }
-        if mode == 25 {
-            on = self.cursorVisible
-        }
-        if mode == 1004 {
-            on = self.focusEvents
-        }
-        if mode == 1006 {
-            on = self.sgrMouse
-        }
-        if mode == 2004 {
-            on = self.bracketedPaste
-        }
-        if mode == 2026 {
-            on = self.synchronized
-        }
-        if mode == 47 || mode == 1047 || mode == 1049 {
-            on = self.alternate
-        }
-        if mode == 1000 || mode == 1002 || mode == 1003 || mode == 9 {
-            on = self.trackingMode() == mode
-        }
-        const listed [17]u64 = [1, 5, 6, 7, 9, 12, 25, 47, 1000, 1002, 1003, 1004, 1006, 1047, 1049, 2004, 2026]
-        known = false
-        for entry in listed {
-            if entry == mode {
-                known = true
-            }
-        }
-        if !known return 0
-        if on return 1
+        if !knownPrivateMode(mode) return 0
+        if self.screenModeOn(mode) || self.otherModeOn(mode) return 1
         2
+    }
+
+    fn screenModeOn(self, mode u64) bool {
+        if mode == 1 return self.applicationCursor
+        if mode == 5 return self.reverse
+        if mode == 6 return self.origin
+        if mode == 7 return self.autowrap
+        if mode == 12 return self.blink
+        if mode == 25 return self.cursorVisible
+        false
+    }
+
+    fn otherModeOn(self, mode u64) bool {
+        if mode == 1004 return self.focusEvents
+        if mode == 1006 return self.sgrMouse
+        if mode == 2004 return self.bracketedPaste
+        if mode == 2026 return self.synchronized
+        if mode == 47 || mode == 1047 || mode == 1049 return self.alternate
+        if mode == 1000 || mode == 1002 || mode == 1003 || mode == 9 {
+            return self.trackingMode() == mode
+        }
+        false
     }
 
     fn trackingMode(self) u64 {
@@ -1120,7 +1296,11 @@ methods Terminal {
                 state = if self.newline { 1 } else { 2 }
             }
         }
-        const prefix = if private { escapeChar() + "[?" } else { escapeChar() + "[" }
+        const prefix = if private {
+            escapeChar() + "[?"
+        } else {
+            escapeChar() + "["
+        }
         self.answer(prefix + format.U64(mode) + ";" + format.U64(state) + "$y")
     }
 
@@ -1155,7 +1335,25 @@ methods Terminal {
 
 fn escapeChar() String {
     var builder = text.NewBuilder()
-    discard builder.WriteCodePoint(27)
+    putCode(&builder, 27)
     const done = builder.Finish() else { return "" }
     done
+}
+
+fn trackingFor(mode u64) MouseTracking {
+    if mode == 9 return .Clicks
+    if mode == 1000 return .Presses
+    if mode == 1002 return .Drags
+    .Motion
+}
+
+fn knownPrivateMode(mode u64) bool {
+    const listed [17]u64 = [
+        1, 5, 6, 7, 9, 12, 25, 47, 1000, 1002, 1003, 1004, 1006, 1047,
+        1049, 2004, 2026
+    ]
+    for entry in listed {
+        if entry == mode return true
+    }
+    false
 }

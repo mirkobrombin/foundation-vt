@@ -9,7 +9,7 @@ struct words {
     count u64
 
     fn drop(&self) void {
-        // SAFETY: the address came from calloc or realloc and only this drop frees it.
+        // SAFETY: calloc or realloc made the address; only drop frees it.
         unsafe {
             releaseNative(pointerCast<*void>(self.address))
         }
@@ -60,7 +60,9 @@ struct words {
             if to < from {
                 var at u64 = 0
                 while at < length {
-                    *(self.address + usize.From(to + at)) = *(self.address + usize.From(from + at))
+                    *(self.address + usize.From(
+                            to + at
+                        )) = *(self.address + usize.From(from + at))
                     at += 1
                 }
                 return
@@ -68,17 +70,22 @@ struct words {
             var left = length
             while left > 0 {
                 left -= 1
-                *(self.address + usize.From(to + left)) = *(self.address + usize.From(from + left))
+                *(self.address + usize.From(
+                        to + left
+                    )) = *(self.address + usize.From(from + left))
             }
         }
     }
 
     fn Grow(&self, count u64) void {
         if count <= self.count return
-        // SAFETY: realloc keeps the old words and the new tail is cleared below.
+        // SAFETY: realloc keeps the old words; the new tail is cleared below.
         unsafe {
             const bigger = pointerCast<*u64>(
-                resizeNative(pointerCast<*void>(self.address), usize.From(count * 8))
+                resizeNative(
+                    pointerCast<*void>(self.address),
+                    usize.From(count * 8)
+                )
             )
             if isNull(bigger) {
                 panic("out of memory")
@@ -100,7 +107,7 @@ struct words {
 
 fn newWords(count u64) words {
     const wanted u64 = if count == 0 { 1 } else { count }
-    // SAFETY: calloc returns cleared memory for wanted words or null, refused below.
+    // SAFETY: calloc returns cleared words or null, refused below.
     unsafe {
         const address = pointerCast<*u64>(allocateNative(usize.From(wanted), 8))
         if isNull(address) {

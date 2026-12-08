@@ -36,152 +36,27 @@ methods Terminal {
     }
 
     fn reflowMain(&self, width u64, height u64, active bool) void {
-        const source = if active { replace self.screen with newScreen(1, 1) } else { replace self.other with newScreen(1, 1) }
+        const source = if active {
+            replace self.screen with newScreen(1, 1)
+        } else {
+            replace self.other with newScreen(1, 1)
+        }
         const cursorRow = if active { self.row } else { self.saved.row }
-        const cursorColumn = if active { self.column } else { self.saved.column }
-        var flat = newWords(1024)
-        var used u64 = 0
-        var starts = newWords(256)
-        var lineCount u64 = 0
-        var open = false
-        var cursorLine u64 = 0
-        var cursorOffset u64 = 0
-        var buffer = newWords(65536)
-        const stored = self.lines.Len()
-        var lastRow u64 = 0
-        var probe u64 = 0
-        while probe < source.rows {
-            if source.Used(probe) > 0 || source.Wrapped(probe) {
-                lastRow = probe
-            }
-            probe += 1
+        const cursorColumn = if active {
+            self.column
+        } else {
+            self.saved.column
         }
-        if cursorRow > lastRow {
-            lastRow = cursorRow
-        }
-        const total = stored + lastRow + 1
-        var index u64 = 0
-        while index < total {
-            var size u64 = 0
-            var wrapped = false
-            if index < stored {
-                size = self.lines.Size(index)
-                wrapped = self.lines.Read(index, &buffer, size)
-            }
-            if index >= stored {
-                const row = index - stored
-                size = if source.Wrapped(row) { source.columns } else { source.Used(row) }
-                buffer.Move(0, 0, 0)
-                var column u64 = 0
-                while column < size {
-                    buffer.Set(column, source.Cell(row, column))
-                    column += 1
-                }
-                wrapped = source.Wrapped(row)
-                if row == cursorRow && size < cursorColumn {
-                    size = cursorColumn
-                    while column < size {
-                        buffer.Set(column, 0)
-                        column += 1
-                    }
-                }
-            }
-            if !open {
-                if lineCount >= starts.count {
-                    starts.Grow(starts.count * 2)
-                }
-                starts.Set(lineCount, used)
-                lineCount += 1
-                open = true
-            }
-            if index >= stored && index - stored == cursorRow {
-                cursorLine = lineCount - 1
-                cursorOffset = used - starts.Get(lineCount - 1) + cursorColumn
-            }
-            while used + size > flat.count {
-                flat.Grow(flat.count * 2)
-            }
-            var column u64 = 0
-            while column < size {
-                flat.Set(used + column, buffer.Get(column))
-                column += 1
-            }
-            used += size
-            if !wrapped {
-                open = false
-            }
-            index += 1
-        }
-        var rowsOut = newWords(256)
-        var rowCount u64 = 0
-        var newCursorRow u64 = 0
-        var newCursorColumn u64 = 0
-        var line u64 = 0
-        while line < lineCount {
-            const start = starts.Get(line)
-            const end = if line + 1 < lineCount { starts.Get(line + 1) } else { used }
-            var at = start
-            var first = true
-            while first || at < end {
-                first = false
-                var take = end - at
-                if take > width {
-                    take = width
-                    if take > 0 && (flat.Get(at + take - 1) & cellWide()) != 0 {
-                        take -= 1
-                    }
-                    if take == 0 {
-                        take = 1
-                    }
-                }
-                if rowCount * 2 + 2 > rowsOut.count {
-                    rowsOut.Grow(rowsOut.count * 2)
-                }
-                rowsOut.Set(rowCount * 2, at)
-                rowsOut.Set(rowCount * 2 + 1, (take << 1) | (if at + take < end { 1 } else { 0 }))
-                if line == cursorLine {
-                    const offset = start + cursorOffset
-                    if offset >= at && (offset < at + take || (at + take >= end && offset >= at)) {
-                        newCursorRow = rowCount
-                        newCursorColumn = offset - at
-                    }
-                }
-                rowCount += 1
-                at += take
-            }
-            line += 1
-        }
-        var screenStart u64 = if rowCount > height { rowCount - height } else { 0 }
-        if newCursorRow < screenStart {
-            screenStart = newCursorRow
-        }
-        self.lines.Clear()
-        var target = newScreen(width, height)
-        var row u64 = 0
-        while row < rowCount {
-            const at = rowsOut.Get(row * 2)
-            const info = rowsOut.Get(row * 2 + 1)
-            const take = info >> 1
-            const wrapped = (info & 1) == 1
-            if row < screenStart {
-                self.lines.Push(flat, at, take, wrapped)
-            }
-            if row >= screenStart && row - screenStart < height {
-                const screenRow = row - screenStart
-                var column u64 = 0
-                while column < take {
-                    target.Put(screenRow, column, flat.Get(at + column))
-                    column += 1
-                }
-                target.SetWrapped(screenRow, wrapped)
-            }
-            row += 1
-        }
-        var mappedRow = newCursorRow - screenStart
+        var lines = newLogical()
+        self.collectLines(&lines, source, cursorRow, cursorColumn)
+        const rows = splitLines(lines, width)
+        const start = firstScreenRow(rows, height)
+        const target = self.placeRows(lines.flat, rows, start, height, width)
+        var mappedRow = rows.cursorRow - start
         if mappedRow >= height {
             mappedRow = height - 1
         }
-        var mappedColumn = newCursorColumn
+        var mappedColumn = rows.cursorColumn
         if mappedColumn >= width {
             mappedColumn = width - 1
         }
@@ -194,6 +69,248 @@ methods Terminal {
         self.other = target
         self.saved.row = mappedRow
         self.saved.column = mappedColumn
+    }
+
+    fn collectLines(
+        &self,
+        &lines logical,
+        source screen,
+        cursorRow u64,
+        cursorColumn u64
+    ) void {
+        var buffer = newWords(65536)
+        const stored = self.lines.Len()
+        const total = stored + lastUsedRow(source, cursorRow) + 1
+        var index u64 = 0
+        while index < total {
+            var size u64 = 0
+            var wrapped = false
+            if index < stored {
+                size = self.lines.Size(index)
+                wrapped = self.lines.Read(index, &buffer, size)
+            }
+            if index >= stored {
+                const row = index - stored
+                const least = if row == cursorRow { cursorColumn } else { 0 }
+                size = copyRow(source, row, &buffer, least)
+                wrapped = source.Wrapped(row)
+            }
+            const cursor = index >= stored && index - stored == cursorRow
+            lines.Append(buffer, size, wrapped, cursor, cursorColumn)
+            index += 1
+        }
+    }
+
+    fn placeRows(
+        &self,
+        flat words,
+        rows wrappedRows,
+        screenStart u64,
+        height u64,
+        width u64
+    ) screen {
+        self.lines.Clear()
+        var target = newScreen(width, height)
+        var row u64 = 0
+        while row < rows.count {
+            const at = rows.cells.Get(row * 2)
+            const info = rows.cells.Get(row * 2 + 1)
+            const take = info >> 1
+            const wrapped = (info & 1) == 1
+            if row < screenStart {
+                self.lines.Push(flat, at, take, wrapped)
+            }
+            if row >= screenStart && row - screenStart < height {
+                copyInto(&target, row - screenStart, flat, at, take)
+                target.SetWrapped(row - screenStart, wrapped)
+            }
+            row += 1
+        }
+        target
+    }
+}
+
+struct logical {
+    flat words
+    used u64
+    starts words
+    count u64
+    open bool
+    cursorLine u64
+    cursorOffset u64
+
+    fn Append(
+        &self,
+        buffer words,
+        size u64,
+        wrapped bool,
+        cursor bool,
+        cursorColumn u64
+    ) void {
+        if !self.open {
+            if self.count >= self.starts.count {
+                self.starts.Grow(self.starts.count * 2)
+            }
+            self.starts.Set(self.count, self.used)
+            self.count += 1
+            self.open = true
+        }
+        if cursor {
+            self.cursorLine = self.count - 1
+            const start = self.starts.Get(self.count - 1)
+            self.cursorOffset = self.used - start + cursorColumn
+        }
+        while self.used + size > self.flat.count {
+            self.flat.Grow(self.flat.count * 2)
+        }
+        var column u64 = 0
+        while column < size {
+            self.flat.Set(self.used + column, buffer.Get(column))
+            column += 1
+        }
+        self.used += size
+        self.open = self.open && wrapped
+    }
+}
+
+fn newLogical() logical {
+    logical {
+        flat = newWords(1024)
+        used = 0
+        starts = newWords(256)
+        count = 0
+        open = false
+        cursorLine = 0
+        cursorOffset = 0
+    }
+}
+
+struct wrappedRows {
+    cells words
+    count u64
+    cursorRow u64
+    cursorColumn u64
+
+    fn Split(
+        &self,
+        flat words,
+        start u64,
+        end u64,
+        width u64,
+        cursor bool,
+        offset u64
+    ) void {
+        var at = start
+        var first = true
+        while first || at < end {
+            first = false
+            const take = rowTake(flat, at, end - at, width)
+            self.add(at, take, at + take < end)
+            if cursor && hitsCursor(offset, at, take, end) {
+                self.cursorRow = self.count - 1
+                self.cursorColumn = offset - at
+            }
+            at += take
+        }
+    }
+
+    fn add(&self, at u64, take u64, more bool) void {
+        if self.count * 2 + 2 > self.cells.count {
+            self.cells.Grow(self.cells.count * 2)
+        }
+        self.cells.Set(self.count * 2, at)
+        const tail u64 = if more { 1 } else { 0 }
+        self.cells.Set(self.count * 2 + 1, (take << 1) | tail)
+        self.count += 1
+    }
+}
+
+fn splitLines(lines logical, width u64) wrappedRows {
+    var rows = wrappedRows {
+        cells = newWords(256)
+        count = 0
+        cursorRow = 0
+        cursorColumn = 0
+    }
+    var line u64 = 0
+    while line < lines.count {
+        const start = lines.starts.Get(line)
+        const end = if line + 1 < lines.count {
+            lines.starts.Get(line + 1)
+        } else {
+            lines.used
+        }
+        const cursor = line == lines.cursorLine
+        const offset = start + lines.cursorOffset
+        rows.Split(lines.flat, start, end, width, cursor, offset)
+        line += 1
+    }
+    rows
+}
+
+fn rowTake(flat words, at u64, left u64, width u64) u64 {
+    if left <= width return left
+    var take = width
+    if take > 0 && (flat.Get(at + take - 1) & cellWide()) != 0 {
+        take -= 1
+    }
+    if take == 0 return 1
+    take
+}
+
+fn hitsCursor(offset u64, at u64, take u64, end u64) bool {
+    if offset < at return false
+    offset < at + take || at + take >= end
+}
+
+fn firstScreenRow(rows wrappedRows, height u64) u64 {
+    var start = if rows.count > height { rows.count - height } else { 0 }
+    if rows.cursorRow < start {
+        start = rows.cursorRow
+    }
+    start
+}
+
+fn lastUsedRow(source screen, cursorRow u64) u64 {
+    var last u64 = 0
+    var probe u64 = 0
+    while probe < source.rows {
+        if source.Used(probe) > 0 || source.Wrapped(probe) {
+            last = probe
+        }
+        probe += 1
+    }
+    if cursorRow > last return cursorRow
+    last
+}
+
+fn copyRow(source screen, row u64, &buffer words, least u64) u64 {
+    var size = if source.Wrapped(row) {
+        source.columns
+    } else {
+        source.Used(row)
+    }
+    buffer.Move(0, 0, 0)
+    var column u64 = 0
+    while column < size {
+        buffer.Set(column, source.Cell(row, column))
+        column += 1
+    }
+    if size < least {
+        size = least
+        while column < size {
+            buffer.Set(column, 0)
+            column += 1
+        }
+    }
+    size
+}
+
+fn copyInto(&target screen, row u64, flat words, at u64, take u64) void {
+    var column u64 = 0
+    while column < take {
+        target.Put(row, column, flat.Get(at + column))
+        column += 1
     }
 }
 

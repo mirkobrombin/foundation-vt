@@ -14,7 +14,7 @@ package sit.gobject 0.1.0 sha256:0f1c1fdda74d03d33186f8f5923383cbb21047668a59ed7
 package sit.gtk 0.1.0 sha256:f8406a24527db96c2b3a7be1d837433006e5349ab5c474e0afc2eac91d2dfaf1 path ../../sit/foundation/gtk
 package sit.pango 0.1.0 sha256:ba20a4a8ad7ec63d94256e135d32ef7b5698bbf471ad3dc04fe473b525327815 path ../../sit/foundation/pango
 package texts 0.1.13 sha256:ab79182f14549ba1a68f6a2b6538d8a146d5d1ae2da0faaadceecc5fdee9231f registry foundation
-package vt 0.1.0 sha256:af2ca204435e9d914e1d60dad6bcee4f39e0dfce6cc7c556c18f615a4d719286 path ../vt
+package vt 0.1.0 sha256:f8c0dafa82340a12b0efc4c20dc9c3137f2982011bd6632efef28d42187759ad path ../vt
 package vt.gtk 0.1.0 sha256:b3e6f4a7fa0ef50d63f393761446e41c7ecb9ffa776546c6d42416824f718f31 path ../gtk
 edge linux texts
 edge sinty linux

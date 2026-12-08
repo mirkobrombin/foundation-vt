@@ -173,10 +173,10 @@ methods Terminal {
             guard += 1
         }
         var builder = text.NewBuilder()
-        discard builder.WriteCodePoint(base)
+        putCode(&builder, base)
         while count > 0 {
             count -= 1
-            discard builder.WriteCodePoint(marks.Get(count))
+            putCode(&builder, marks.Get(count))
         }
         const done = builder.Finish() else { return "" }
         done
@@ -333,7 +333,13 @@ methods Terminal {
     // Sets the default colours and the palette, as 0xRRGGBB values. An
     // empty palette keeps the current one; otherwise up to 256 entries are
     // taken in order.
-    fn SetColors(&self, foreground u32, background u32, cursor u32, palette [u32]) void {
+    fn SetColors(
+        &self,
+        foreground u32,
+        background u32,
+        cursor u32,
+        palette [u32]
+    ) void {
         self.palette.Set(256, wide64(foreground))
         self.palette.Set(257, wide64(background))
         self.palette.Set(258, wide64(cursor))
@@ -381,7 +387,10 @@ struct RowStore {
 
     // Tells whether `slot` holds a copy of `line`, whose hash is `hash`.
     fn Matches(self, slot u64, line Line, hash u64) bool {
-        if slot >= self.capacity || line.cells.count != self.columns return false
+        if slot >= self.capacity ||
+            line.cells.count != self.columns {
+            return false
+        }
         if self.hashes.Get(slot) != hash return false
         line.same(self.cells, slot * self.columns)
     }
@@ -398,7 +407,9 @@ struct RowStore {
 // Creates a store for `capacity` lines of `columns` cells.
 fn NewRowStore(capacity u64, columns u64) own RowStore {
     own RowStore {
-        cells = newWords(if capacity * columns == 0 { 1 } else { capacity * columns })
+        cells = newWords(
+            if capacity * columns == 0 { 1 } else { capacity * columns }
+        )
         hashes = newWords(if capacity == 0 { 1 } else { capacity })
         columns = columns
         capacity = capacity

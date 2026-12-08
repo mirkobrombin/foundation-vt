@@ -17,82 +17,58 @@ struct history {
         if from + length > source.count {
             panic("history push out of range")
         }
-        var size = length
+        var cells = source.address
         // SAFETY: from + length was checked against the source above.
         unsafe {
-            const cells = source.address + usize.From(from)
-            while size > 0 && *(cells + usize.From(size - 1)) == 0 {
-                size -= 1
-            }
-            self.ensure(size + size / 4 + 4)
-            const start = self.used
-            var at u64 = 0
-            while at < size {
-                const first = *(cells + usize.From(at))
-                const style = first >> 32
-                var plain = (first & 16777215) < 128
-                var run u64 = 1
-                while at + run < size {
-                    const next = *(cells + usize.From(at + run))
-                    if (next >> 32) != style break
-                    if plain && (next & 16777215) >= 128 {
-                        if run >= 8 break
-                        plain = false
-                    }
-                    run += 1
-                }
-                self.writeRun(cells + usize.From(at), run, style, plain)
-                at += run
-            }
-            const slot = (self.first + self.count) % self.limit
-            if self.count == self.limit {
-                self.first = (self.first + 1) % self.limit
-            }
-            if self.count < self.limit {
-                self.count += 1
-            }
-            self.lines.Set(slot * 2, start)
-            self.lines.Set(slot * 2 + 1, ((self.used - start) << 17) | (size << 1) | (if wrapped { 1 } else { 0 }))
+            cells = source.address + usize.From(from)
         }
+        const size = usedCells(cells, length)
+        self.ensure(size + size / 4 + 4)
+        const start = self.used
+        var at u64 = 0
+        while at < size {
+            var run = cells
+            // SAFETY: at stays below size, inside the checked source range.
+            unsafe {
+                run = cells + usize.From(at)
+            }
+            const shape = runShape(run, size - at)
+            self.writeRun(run, shape >> 1, (shape & 1) == 1)
+            at += shape >> 1
+        }
+        self.record(start, size, wrapped)
         self.compact()
     }
 
-    fn writeRun(&self, cells *u64, run u64, style u64, plain bool) void {
+    fn record(&self, start u64, size u64, wrapped bool) void {
+        const slot = (self.first + self.count) % self.limit
+        if self.count == self.limit {
+            self.first = (self.first + 1) % self.limit
+        }
+        if self.count < self.limit {
+            self.count += 1
+        }
+        self.lines.Set(slot * 2, start)
+        const tail u64 = if wrapped { 1 } else { 0 }
+        const packed = ((self.used - start) << 17) | (size << 1) | tail
+        self.lines.Set(slot * 2 + 1, packed)
+    }
+
+    fn writeRun(&self, cells *u64, run u64, plain bool) void {
         const needed = if plain { (run + 7) / 8 + 1 } else { (run + 1) / 2 + 1 }
         self.ensure(needed)
-        // SAFETY: ensure made room for needed words, and the caller hands over run readable cells.
+        var target = self.pool.address
+        const flag u64 = if plain { 2147483648 } else { 0 }
+        // SAFETY: ensure made room and the caller hands over run cells.
         unsafe {
-            const target = self.pool.address + usize.From(self.used)
-            const packed u64 = if plain { 2147483648 } else { 0 }
-            *target = (style << 32) | packed | run
-            var out usize = 1
-            var at u64 = 0
-            if plain {
-                while at < run {
-                    var word u64 = 0
-                    var part u64 = 0
-                    while part < 8 && at + part < run {
-                        word = word | ((*(cells + usize.From(at + part)) & 255) << (part * 8))
-                        part += 1
-                    }
-                    *(target + out) = word
-                    out += 1
-                    at += 8
-                }
-            }
-            if !plain {
-                while at < run {
-                    var word = *(cells + usize.From(at)) & 16777215
-                    if at + 1 < run {
-                        word = word | ((*(cells + usize.From(at + 1)) & 16777215) << 32)
-                    }
-                    *(target + out) = word
-                    out += 1
-                    at += 2
-                }
-            }
-            self.used += u64.From(out)
+            target = self.pool.address + usize.From(self.used)
+            *target = ((*cells >> 32) << 32) | flag | run
         }
+        if plain {
+            self.used += packPlain(cells, run, target)
+            return
+        }
+        self.used += packWide(cells, run, target)
     }
 
     fn ensure(&self, extra u64) void {
@@ -142,10 +118,14 @@ struct history {
             while part < run {
                 var code u64 = 0
                 if plain {
-                    code = (self.pool.Get(at + part / 8) >> ((part % 8) * 8)) & 255
+                    code = (self.pool.Get(
+                            at + part / 8
+                        ) >> ((part % 8) * 8)) & 255
                 }
                 if !plain {
-                    code = (self.pool.Get(at + part / 2) >> ((part % 2) * 32)) & 16777215
+                    code = (self.pool.Get(
+                            at + part / 2
+                        ) >> ((part % 2) * 32)) & 16777215
                 }
                 if column + part < columns {
                     target.Set(column + part, (style << 32) | code)
@@ -207,4 +187,75 @@ fn newHistory(limit u64) history {
         count = 0
         limit = limit
     }
+}
+
+fn usedCells(cells *u64, length u64) u64 {
+    var size = length
+    // SAFETY: the caller hands over length readable cells.
+    unsafe {
+        while size > 0 && *(cells + usize.From(size - 1)) == 0 {
+            size -= 1
+        }
+    }
+    size
+}
+
+fn runShape(cells *u64, left u64) u64 {
+    var run u64 = 1
+    var plain = true
+    // SAFETY: the caller hands over left readable cells, at least one.
+    unsafe {
+        const style = *cells >> 32
+        plain = (*cells & 16777215) < 128
+        while run < left {
+            const next = *(cells + usize.From(run))
+            const wide = (next & 16777215) >= 128
+            if (next >> 32) != style break
+            if plain && wide && run >= 8 break
+            plain = plain && !wide
+            run += 1
+        }
+    }
+    (run << 1) | (if plain { 1 } else { 0 })
+}
+
+fn packPlain(cells *u64, run u64, target *u64) u64 {
+    var out u64 = 1
+    var at u64 = 0
+    while at < run {
+        var word u64 = 0
+        var part u64 = 0
+        // SAFETY: at + part stays below run and ensure made room at target.
+        unsafe {
+            while part < 8 && at + part < run {
+                const cell = *(cells + usize.From(at + part))
+                word = word | ((cell & 255) << (part * 8))
+                part += 1
+            }
+            *(target + usize.From(out)) = word
+        }
+        out += 1
+        at += 8
+    }
+    out
+}
+
+fn packWide(cells *u64, run u64, target *u64) u64 {
+    var out u64 = 1
+    var at u64 = 0
+    while at < run {
+        var word u64 = 0
+        // SAFETY: at stays below run and ensure made room at target.
+        unsafe {
+            word = *(cells + usize.From(at)) & 16777215
+            if at + 1 < run {
+                const next = *(cells + usize.From(at + 1)) & 16777215
+                word = word | (next << 32)
+            }
+            *(target + usize.From(out)) = word
+        }
+        out += 1
+        at += 2
+    }
+    out
 }

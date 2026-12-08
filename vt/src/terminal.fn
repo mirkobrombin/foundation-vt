@@ -1,22 +1,28 @@
 package vt
 
-import std.bytes
 import std.collections
-import std.format
 
 // How the cursor is drawn.
 enum CursorShape {
+    // A box filling the cell.
     Block
+    // A line under the cell.
     Underline
+    // A thin bar before the cell.
     Bar
 }
 
 // Which mouse events the program asked for.
 enum MouseTracking {
+    // No mouse reports.
     Off
+    // Button presses only (mode 9).
     Clicks
+    // Presses and releases (mode 1000).
     Presses
+    // Presses, releases and motion with a button held (mode 1002).
     Drags
+    // Every press, release and motion (mode 1003).
     Motion
 }
 

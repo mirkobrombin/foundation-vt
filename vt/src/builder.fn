@@ -1,0 +1,25 @@
+package vt
+
+import std.text
+
+fn put(&builder text.Builder, value String) void {
+    match builder.Write(value) {
+        Ok(written): {
+            discard written
+        }
+        Err(error): {
+            discard error
+        }
+    }
+}
+
+fn putCode(&builder text.Builder, value u64) void {
+    match builder.WriteCodePoint(value) {
+        Ok(written): {
+            discard written
+        }
+        Err(error): {
+            discard error
+        }
+    }
+}

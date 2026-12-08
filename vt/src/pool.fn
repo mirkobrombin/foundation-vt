@@ -14,7 +14,10 @@ struct bytePool {
         }
         const shift = (self.length % 8) * 8
         const mask u64 = 255
-        self.data.Set(word, (self.data.Get(word) & ~(mask << shift)) | ((value & 255) << shift))
+        self.data.Set(
+            word,
+            (self.data.Get(word) & ~(mask << shift)) | ((value & 255) << shift)
+        )
         self.length += 1
     }
 
@@ -35,38 +38,26 @@ struct bytePool {
         var builder = text.NewBuilder()
         var at = start
         while at < end {
-            const lead = self.At(at)
-            var size u64 = 1
-            var code = lead
-            if lead >= 240 {
-                size = 4
-                code = lead & 7
-            }
-            if lead >= 224 && lead < 240 {
-                size = 3
-                code = lead & 15
-            }
-            if lead >= 192 && lead < 224 {
-                size = 2
-                code = lead & 31
-            }
-            if at + size > end {
-                size = 1
-                code = 65533
-            }
-            var part u64 = 1
-            while part < size {
-                code = (code << 6) | (self.At(at + part) & 63)
-                part += 1
-            }
-            if lead >= 128 && lead < 192 {
-                code = 65533
-            }
-            discard builder.WriteCodePoint(code)
-            at += size
+            const decoded = self.decodeAt(at, end)
+            putCode(&builder, decoded >> 3)
+            at += decoded & 7
         }
         const done = builder.Finish() else { return "" }
         done
+    }
+
+    fn decodeAt(self, at u64, end u64) u64 {
+        const lead = self.At(at)
+        const size = sequenceSize(lead)
+        if at + size > end return (65533 << 3) | 1
+        var code = lead & sequenceMask(size)
+        var part u64 = 1
+        while part < size {
+            code = (code << 6) | (self.At(at + part) & 63)
+            part += 1
+        }
+        if lead >= 128 && lead < 192 return (65533 << 3) | 1
+        (code << 3) | size
     }
 
     fn PushText(&self, value String) void {
@@ -114,4 +105,18 @@ struct stringPool {
 
 fn newStringPool() stringPool {
     stringPool { data = newBytePool() ends = newWords(8) count = 0 }
+}
+
+fn sequenceSize(lead u64) u64 {
+    if lead >= 240 return 4
+    if lead >= 224 return 3
+    if lead >= 192 return 2
+    1
+}
+
+fn sequenceMask(size u64) u64 {
+    if size == 4 return 7
+    if size == 3 return 15
+    if size == 2 return 31
+    255
 }

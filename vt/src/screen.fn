@@ -55,7 +55,10 @@ struct screen {
     }
 
     fn SetWrapped(&self, row u64, value bool) void {
-        self.wrapped.Set((self.top + row) % self.rows, if value { 1 } else { 0 })
+        self.wrapped.Set(
+            (self.top + row) % self.rows,
+            if value { 1 } else { 0 }
+        )
     }
 
     fn Touch(&self, row u64) void {

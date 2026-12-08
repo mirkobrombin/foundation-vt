@@ -6,46 +6,66 @@ import std.text
 methods Terminal {
     fn oscDispatch(&self) void {
         var split u64 = 0
-        var command u64 = 0
-        while split < self.osc.length {
-            const value = self.osc.At(split)
-            if value == 59 break
-            if value < 48 || value > 57 return
-            command = command * 10 + value - 48
+        while split < self.osc.length && isDigit(self.osc.At(split)) {
             split += 1
         }
-        const body = if split < self.osc.length { self.osc.Range(split + 1, self.osc.length) } else { "" }
+        if split < self.osc.length && self.osc.At(split) != 59 return
+        const command = self.oscNumber(split)
+        const body = if split < self.osc.length {
+            self.osc.Range(split + 1, self.osc.length)
+        } else {
+            ""
+        }
+        if self.oscText(command, body) return
+        self.oscRequest(command, body, split + 1)
+    }
+
+    fn oscNumber(self, end u64) u64 {
+        var command u64 = 0
+        var at u64 = 0
+        while at < end {
+            command = command * 10 + self.osc.At(at) - 48
+            at += 1
+        }
+        command
+    }
+
+    fn oscText(&self, command u64, body String) bool {
         if command == 0 || command == 2 {
-            self.title = body
+            self.title = text.Copy(body)
             self.changed(1)
             if command == 0 {
                 self.iconTitle = text.Copy(self.title)
             }
-            return
+            return true
         }
         if command == 1 {
-            self.iconTitle = body
-            return
+            self.iconTitle = text.Copy(body)
+            return true
         }
         if command == 7 {
-            self.directory = body
+            self.directory = text.Copy(body)
             self.changed(2)
-            return
+            return true
         }
         if command == 6 {
-            self.file = body
-            return
+            self.file = text.Copy(body)
+            return true
         }
+        false
+    }
+
+    fn oscRequest(&self, command u64, body String, start u64) void {
         if command == 8 {
-            self.hyperlink(split + 1)
+            self.hyperlink(start)
             return
         }
         if command == 52 {
-            self.clipboardRequest(split + 1)
+            self.clipboardRequest(start)
             return
         }
         if command == 4 {
-            self.paletteRequest(split + 1)
+            self.paletteRequest(start)
             return
         }
         if command == 10 || command == 11 || command == 12 {
@@ -53,14 +73,18 @@ methods Terminal {
             return
         }
         if command == 104 {
-            const fresh = xtermPalette()
-            var index u64 = 0
-            while index < 256 {
-                self.palette.Set(index, fresh.Get(index))
-                index += 1
-            }
-            self.changed(32)
+            self.resetPalette()
         }
+    }
+
+    fn resetPalette(&self) void {
+        const fresh = xtermPalette()
+        var index u64 = 0
+        while index < 256 {
+            self.palette.Set(index, fresh.Get(index))
+            index += 1
+        }
+        self.changed(32)
     }
 
     fn hyperlink(&self, start u64) void {
@@ -111,7 +135,8 @@ methods Terminal {
             at = end + 1
             if index > 255 continue
             if spec == "?" {
-                self.answer(escapeChar() + "]4;" + format.U64(index) + ";" + colorReport(self.palette.Get(index)) + escapeChar() + "\\")
+                self.answer(escapeChar() + "]4;" + format.U64(index) + ";" +
+                    colorReport(self.palette.Get(index)) + escapeChar() + "\\")
                 continue
             }
             const parsed = parseColor(spec)
@@ -128,7 +153,8 @@ methods Terminal {
     fn dynamicColor(&self, command u64, spec String) void {
         const slot = command + 246
         if spec == "?" {
-            self.answer(escapeChar() + "]" + format.U64(command) + ";" + colorReport(self.palette.Get(slot)) + escapeChar() + "\\")
+            self.answer(escapeChar() + "]" + format.U64(command) + ";" +
+                colorReport(self.palette.Get(slot)) + escapeChar() + "\\")
             return
         }
         const parsed = parseColor(spec)
@@ -151,7 +177,8 @@ methods Terminal {
             return
         }
         if query == "r" {
-            self.answer(escapeChar() + "P1$r" + format.U64(self.top + 1) + ";" + format.U64(self.bottom + 1) + "r" + escapeChar() + "\\")
+            self.answer(escapeChar() + "P1$r" + format.U64(self.top + 1) + ";" +
+                format.U64(self.bottom + 1) + "r" + escapeChar() + "\\")
             return
         }
         if query == " q" {
@@ -168,7 +195,8 @@ methods Terminal {
             if self.blink {
                 shape -= 1
             }
-            self.answer(escapeChar() + "P1$r" + format.U64(shape) + " q" + escapeChar() + "\\")
+            self.answer(escapeChar() + "P1$r" + format.U64(shape) + " q" +
+                escapeChar() + "\\")
             return
         }
         self.answer(escapeChar() + "P0$r" + escapeChar() + "\\")
@@ -185,18 +213,24 @@ fn hexDigit(value u64) u64 {
 fn parseColor(spec String) Option<u64> {
     var pool = newBytePool()
     pool.PushText(spec)
-    if pool.length == 7 && pool.At(0) == 35 {
-        var value u64 = 0
-        var at u64 = 1
-        while at < 7 {
-            const digit = hexDigit(pool.At(at))
-            if digit > 15 return .None
-            value = (value << 4) | digit
-            at += 1
-        }
-        return .Some(value)
-    }
+    if pool.length == 7 && pool.At(0) == 35 return hashColor(pool)
     if pool.length < 9 || !text.StartsWith(spec, "rgb:") return .None
+    rgbColor(pool)
+}
+
+fn hashColor(pool bytePool) Option<u64> {
+    var value u64 = 0
+    var at u64 = 1
+    while at < 7 {
+        const digit = hexDigit(pool.At(at))
+        if digit > 15 return .None
+        value = (value << 4) | digit
+        at += 1
+    }
+    .Some(value)
+}
+
+fn rgbColor(pool bytePool) Option<u64> {
     var channels u64 = 0
     var value u64 = 0
     var at u64 = 4
@@ -222,17 +256,24 @@ fn parseColor(spec String) Option<u64> {
     .Some(value)
 }
 
+fn isDigit(value u64) bool {
+    value >= 48 && value <= 57
+}
+
 fn colorReport(value u64) String {
     const red = (value >> 16) & 255
     const green = (value >> 8) & 255
     const blue = value & 255
-    "rgb:" + hexPair(red) + hexPair(red) + "/" + hexPair(green) + hexPair(green) + "/" + hexPair(blue) + hexPair(blue)
+    "rgb:" + hexPair(red) + hexPair(red) + "/" + hexPair(green) +
+        hexPair(green) + "/" + hexPair(blue) + hexPair(blue)
 }
 
 fn hexPair(value u64) String {
     const digits = "0123456789abcdef"
-    const high = text.Slice(digits, value >> 4, (value >> 4) + 1) else { return "00" }
-    const low = text.Slice(digits, value & 15, (value & 15) + 1) else { return "00" }
+    const top = value >> 4
+    const bottom = value & 15
+    const high = text.Slice(digits, top, top + 1) else { return "00" }
+    const low = text.Slice(digits, bottom, bottom + 1) else { return "00" }
     high + low
 }
 

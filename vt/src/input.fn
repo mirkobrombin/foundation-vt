@@ -5,28 +5,51 @@ import std.text
 
 // A key the user pressed.
 enum Key {
+    // A printable character, as a Unicode code point.
     Character(u32)
+    // The Return key.
     Enter
+    // The Tab key.
     Tab
+    // The Backspace key.
     Backspace
+    // The Escape key.
     Escape
+    // The up arrow.
     Up
+    // The down arrow.
     Down
+    // The left arrow.
     Left
+    // The right arrow.
     Right
+    // The Home key.
     Home
+    // The End key.
     End
+    // The Page Up key.
     PageUp
+    // The Page Down key.
     PageDown
+    // The Insert key.
     Insert
+    // The Delete key.
     Delete
+    // A function key, numbered from 1.
     Function(u8)
+    // A keypad digit from 0 to 9.
     KeypadDigit(u8)
+    // The keypad Enter key.
     KeypadEnter
+    // The keypad plus key.
     KeypadPlus
+    // The keypad minus key.
     KeypadMinus
+    // The keypad multiply key.
     KeypadMultiply
+    // The keypad divide key.
     KeypadDivide
+    // The keypad decimal point.
     KeypadPoint
 }
 
@@ -44,20 +67,31 @@ struct Modifiers {
 
 // What the mouse did.
 enum MouseAction {
+    // A button went down.
     Press
+    // A button went up.
     Release
+    // The pointer moved.
     Motion
 }
 
 // The mouse button involved, or `None` for plain motion.
 enum MouseButton {
+    // No button, for plain motion.
     None
+    // The left button.
     Left
+    // The middle button.
     Middle
+    // The right button.
     Right
+    // The wheel turned up.
     WheelUp
+    // The wheel turned down.
     WheelDown
+    // The wheel tilted left.
     WheelLeft
+    // The wheel tilted right.
     WheelRight
 }
 
@@ -80,7 +114,7 @@ fn modifierCode(modifiers Modifiers) u64 {
 
 fn codePointText(value u64) String {
     var builder = text.NewBuilder()
-    discard builder.WriteCodePoint(value)
+    putCode(&builder, value)
     const done = builder.Finish() else { return "" }
     done
 }
@@ -117,7 +151,9 @@ methods Terminal {
                 if modifiers.Shift return escapeChar() + "[Z"
                 prefix + "\t"
             }
-            Backspace: prefix + codePointText(if modifiers.Control { 8 } else { 127 })
+            Backspace: prefix + codePointText(
+                if modifiers.Control { 8 } else { 127 }
+            )
             Escape: prefix + escapeChar()
             Up: self.cursorKey("A", code)
             Down: self.cursorKey("B", code)
@@ -131,11 +167,18 @@ methods Terminal {
             Delete: tildeKey(3, code)
             Function(number): functionKey(u64.From(number), code)
             KeypadDigit(digit): {
-                if !self.applicationKeypad || modifiers.Shift return codePointText(48 + u64.From(digit))
+                if !self.applicationKeypad ||
+                    modifiers.Shift {
+                    return codePointText(48 + u64.From(digit))
+                }
                 escapeChar() + "O" + codePointText(112 + u64.From(digit))
             }
             KeypadEnter: {
-                if !self.applicationKeypad return if self.newline { "\r\n" } else { "\r" }
+                if !self.applicationKeypad return if self.newline {
+                    "\r\n"
+                } else {
+                    "\r"
+                }
                 escapeChar() + "OM"
             }
             KeypadPlus: self.keypadSymbol("+", "k")
@@ -258,22 +301,33 @@ methods Terminal {
         if actionIsMotion(kind) {
             code += 32
         }
-        const across = if self.pixelMouse && self.sgrMouse { wide64(x) + 1 } else { wide64(column) + 1 }
-        const down = if self.pixelMouse && self.sgrMouse { wide64(y) + 1 } else { wide64(line) + 1 }
+        const across = if self.pixelMouse && self.sgrMouse {
+            wide64(x) + 1
+        } else {
+            wide64(column) + 1
+        }
+        const down = if self.pixelMouse && self.sgrMouse {
+            wide64(y) + 1
+        } else {
+            wide64(line) + 1
+        }
         if self.sgrMouse {
             const final = if actionIsRelease(kind) { "m" } else { "M" }
-            return escapeChar() + "[<" + format.U64(code) + ";" + format.U64(across) + ";" + format.U64(down) + final
+            return escapeChar() + "[<" + format.U64(code) + ";" +
+                format.U64(across) + ";" + format.U64(down) + final
         }
         var legacy = code
         if actionIsRelease(kind) {
             legacy = (code & 252) | 3
         }
         if self.urxvtMouse {
-            return escapeChar() + "[" + format.U64(legacy + 32) + ";" + format.U64(across) + ";" + format.U64(down) + "M"
+            return escapeChar() + "[" + format.U64(legacy + 32) + ";" +
+                format.U64(across) + ";" + format.U64(down) + "M"
         }
         const limit u64 = if self.utf8Mouse { 2015 } else { 223 }
         if across > limit || down > limit return ""
-        escapeChar() + "[M" + codePointText(legacy + 32) + codePointText(across + 32) + codePointText(down + 32)
+        escapeChar() + "[M" + codePointText(legacy + 32) +
+            codePointText(across + 32) + codePointText(down + 32)
     }
 }
 
@@ -306,7 +360,8 @@ fn buttonIsNone(button MouseButton) bool {
 }
 
 fn tildeKey(number u64, code u64) String {
-    if code > 1 return escapeChar() + "[" + format.U64(number) + ";" + format.U64(code) + "~"
+    if code > 1 return escapeChar() + "[" + format.U64(number) + ";" +
+        format.U64(code) + "~"
     escapeChar() + "[" + format.U64(number) + "~"
 }
 

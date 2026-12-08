@@ -189,5 +189,7 @@ fn loadRanges(values [u32]) words {
 fn newWidths() widths {
     const zero = zeroWidthRanges()
     const wide = wideRanges()
-    widths { zero = loadRanges(zero) wide = loadRanges(wide) recent = newWords(256) }
+    widths { zero = loadRanges(
+            zero
+        ) wide = loadRanges(wide) recent = newWords(256) }
 }

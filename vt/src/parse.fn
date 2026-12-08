@@ -8,7 +8,7 @@ methods Terminal {
         const size = data.Len() else { return }
         if size == 0 return
         const copy = newWords((size + 7) / 8)
-        // SAFETY: the copy holds at least size bytes and is freed when it goes out of scope.
+        // SAFETY: the copy holds size bytes and is freed with its scope.
         unsafe {
             const target = pointerCast<*u8>(copy.address)
             const copied = data.CopyToRaw(target, size)
@@ -29,25 +29,17 @@ methods Terminal {
     }
 
     // Reads `length` bytes the program wrote, starting at `address`.
+    // SAFETY: `address` must point at `length` readable bytes.
     fn FeedPointer(&self, address *const u8, length u64) void {
         var at u64 = 0
         while at < length {
             var value u64 = 0
-            // SAFETY: the caller hands over `length` readable bytes at `address`.
+            // SAFETY: the caller hands over `length` bytes at `address`.
             unsafe {
                 value = u64.From(*(address + usize.From(at)))
             }
             if value >= 32 && value < 127 && self.plainGround() {
-                var end = at + 1
-                while end < length {
-                    var next u64 = 0
-                    // SAFETY: end is below length.
-                    unsafe {
-                        next = u64.From(*(address + usize.From(end)))
-                    }
-                    if next < 32 || next >= 127 break
-                    end += 1
-                }
+                const end = printableEnd(address, at + 1, length)
                 self.printRun(address, at, end)
                 at = end
                 continue
@@ -70,9 +62,9 @@ methods Terminal {
         unsafe {
             lead = u64.From(*(address + usize.From(at)))
         }
-        const size u64 = if lead >= 240 { 4 } else { if lead >= 224 { 3 } else { 2 } }
+        const size = encodedSize(lead)
         if at + size > length return 0
-        var code = if size == 4 { lead & 7 } else { if size == 3 { lead & 15 } else { lead & 31 } }
+        var code = lead & encodedMask(size)
         var part u64 = 1
         while part < size {
             var next u64 = 0
@@ -84,7 +76,10 @@ methods Terminal {
             code = (code << 6) | (next & 63)
             part += 1
         }
-        if size == 3 && (code < 2048 || (code >= 55296 && code < 57344)) return 0
+        if size == 3 &&
+            (code < 2048 || (code >= 55296 && code < 57344)) {
+            return 0
+        }
         if size == 4 && (code < 65536 || code > 1114111) return 0
         self.print(code)
         size
@@ -97,7 +92,10 @@ methods Terminal {
                 return false
             }
         }
-        if self.utf8Left > 0 || self.stringEscape || self.insert || !self.autowrap return false
+        if self.utf8Left > 0 || self.stringEscape || self.insert ||
+            !self.autowrap {
+            return false
+        }
         const charset = if self.shifted { self.g1 } else { self.g0 }
         charset == 0
     }
@@ -176,18 +174,7 @@ methods Terminal {
     }
 
     fn ground(&self, value u64) void {
-        if self.utf8Left > 0 {
-            if value >= 128 && value < 192 {
-                self.utf8 = (self.utf8 << 6) | (value & 63)
-                self.utf8Left -= 1
-                if self.utf8Left == 0 {
-                    self.print(self.utf8)
-                }
-                return
-            }
-            self.utf8Left = 0
-            self.print(65533)
-        }
+        if self.continueEncoded(value) return
         if value < 32 {
             self.execute(value)
             return
@@ -197,6 +184,25 @@ methods Terminal {
             self.print(value)
             return
         }
+        self.startEncoded(value)
+    }
+
+    fn continueEncoded(&self, value u64) bool {
+        if self.utf8Left == 0 return false
+        if value >= 128 && value < 192 {
+            self.utf8 = (self.utf8 << 6) | (value & 63)
+            self.utf8Left -= 1
+            if self.utf8Left == 0 {
+                self.print(self.utf8)
+            }
+            return true
+        }
+        self.utf8Left = 0
+        self.print(65533)
+        false
+    }
+
+    fn startEncoded(&self, value u64) void {
         if value >= 240 && value < 248 {
             self.utf8 = value & 7
             self.utf8Left = 3
@@ -423,4 +429,30 @@ methods Terminal {
             self.osc.Push(value)
         }
     }
+}
+
+fn printableEnd(address *const u8, start u64, length u64) u64 {
+    var end = start
+    while end < length {
+        var next u64 = 0
+        // SAFETY: end is below length.
+        unsafe {
+            next = u64.From(*(address + usize.From(end)))
+        }
+        if next < 32 || next >= 127 break
+        end += 1
+    }
+    end
+}
+
+fn encodedSize(lead u64) u64 {
+    if lead >= 240 return 4
+    if lead >= 224 return 3
+    2
+}
+
+fn encodedMask(size u64) u64 {
+    if size == 4 return 7
+    if size == 3 return 15
+    31
 }

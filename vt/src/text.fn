@@ -51,64 +51,69 @@ methods Terminal {
         )
     }
 
-    fn extract(self, from Position, to Position, block bool, styled bool) String {
+    fn extract(
+        self,
+        from Position,
+        to Position,
+        block bool,
+        styled bool
+    ) String {
         var builder = text.NewBuilder()
         var row = newWords(self.screen.columns)
         var line = from.Line
         var current u64 = 0
+        const columns = self.screen.columns
         while line <= to.Line {
             const wrapped = self.loadWords(line, &row)
-            var start u64 = 0
-            var end = self.screen.columns
-            if block || line == from.Line {
-                start = wide64(from.Column)
+            const start = if block || line == from.Line {
+                wide64(from.Column)
+            } else {
+                0
             }
-            if block || line == to.Line {
-                end = wide64(to.Column) + 1
-            }
-            if end > self.screen.columns {
-                end = self.screen.columns
-            }
-            var used = end
-            while used > start && row.Get(used - 1) == 0 {
-                used -= 1
-            }
-            if !styled {
-                while used > start && cellCode(row.Get(used - 1)) == 0 && (row.Get(used - 1) & cellCluster()) == 0 {
-                    used -= 1
-                }
-            }
-            var column = start
-            while column < used {
-                const raw = row.Get(column)
-                column += 1
-                if (raw & cellSpacer()) != 0 continue
-                if styled && cellStyle(raw) != current {
-                    current = cellStyle(raw)
-                    discard builder.Write(self.styleSequence(current))
-                }
-                if (raw & cellCluster()) != 0 {
-                    discard builder.Write(self.ClusterText(low32(cellCode(raw) + 1)))
-                    continue
-                }
-                const code = cellCode(raw)
-                discard builder.WriteCodePoint(if code == 0 { 32 } else { code })
-            }
-            const joined = wrapped && !block && used == self.screen.columns
+            const limited = block || line == to.Line
+            const end = lineEnd(limited, wide64(to.Column) + 1, columns)
+            const used = usedEnd(row, start, end, styled)
+            current = self.writeRow(&builder, row, start, used, styled, current)
+            const joined = wrapped && !block && used == columns
             if line < to.Line && !joined {
-                if styled && current != 0 {
-                    current = 0
-                    discard builder.Write(escapeChar() + "[0m")
-                }
-                discard builder.Write(if styled { "\r\n" } else { "\n" })
+                current = breakLine(&builder, styled, current)
             }
             line += 1
         }
         if styled && current != 0 {
-            discard builder.Write(escapeChar() + "[0m")
+            put(&builder, escapeChar() + "[0m")
         }
         const done = builder.Finish() else { return "" }
         done
+    }
+
+    fn writeRow(
+        self,
+        &builder text.Builder,
+        row words,
+        start u64,
+        used u64,
+        styled bool,
+        active u64
+    ) u64 {
+        var current = active
+        var column = start
+        while column < used {
+            const raw = row.Get(column)
+            column += 1
+            if (raw & cellSpacer()) != 0 continue
+            if styled && cellStyle(raw) != current {
+                current = cellStyle(raw)
+                put(&builder, self.styleSequence(current))
+            }
+            if (raw & cellCluster()) != 0 {
+                put(&builder, self.ClusterText(low32(cellCode(raw) + 1)))
+                continue
+            }
+            const code = cellCode(raw)
+            putCode(&builder, if code == 0 { 32 } else { code })
+        }
+        current
     }
 
     fn loadWords(self, line i64, &row words) bool {
@@ -132,66 +137,21 @@ methods Terminal {
 
     fn styleSequence(self, id u64) String {
         const style = self.look.Look(id)
-        var codes = "0"
-        if style.Bold {
-            codes += ";1"
-        }
-        if style.Dim {
-            codes += ";2"
-        }
-        if style.Italic {
-            codes += ";3"
-        }
-        match style.Underline {
-            None: {}
-            Single: {
-                codes += ";4"
-            }
-            Double: {
-                codes += ";4:2"
-            }
-            Curly: {
-                codes += ";4:3"
-            }
-            Dotted: {
-                codes += ";4:4"
-            }
-            Dashed: {
-                codes += ";4:5"
-            }
-        }
-        if style.Blink {
-            codes += ";5"
-        }
-        if style.Inverse {
-            codes += ";7"
-        }
-        if style.Hidden {
-            codes += ";8"
-        }
-        if style.Strike {
-            codes += ";9"
-        }
-        if style.Overline {
-            codes += ";53"
-        }
-        codes += colorCodes(style.Foreground, 30, 38)
-        codes += colorCodes(style.Background, 40, 48)
-        match style.Decoration {
-            Default: {}
-            Palette(index): {
-                codes += ";58:5:" + format.U8(index)
-            }
-            Rgb(value): {
-                codes += ";58:2::" + format.U32((value >> 16) & 255) + ":" + format.U32((value >> 8) & 255) + ":" + format.U32(value & 255)
-            }
-        }
+        const codes = "0" + fontCodes(style) + underlineCodes(style.Underline) +
+            markCodes(style) + colorCodes(style.Foreground, 30, 38) +
+            colorCodes(style.Background, 40, 48) +
+            decorationCodes(style.Decoration)
         escapeChar() + "[" + codes + "m"
     }
 
     // Looks for `needle` from a position onward, or backward, and returns
     // where it starts. Letters match regardless of case.
-    fn Find(self, needle String, from Position, backward bool) Option<Position> {
+    fn Find(
+        self,
+        needle String,
+        from Position,
+        backward bool
+    ) Option<Position> {
         const wanted = lowerAscii(needle)
         if text.IsEmpty(wanted) return .None
         const last = signed(self.screen.rows) - 1
@@ -202,7 +162,9 @@ methods Terminal {
             match found {
                 Some(offset): {
                     const column = columnOfByte(haystack, offset)
-                    const after = line != from.Line || (!backward && column >= from.Column) || (backward && column < from.Column)
+                    const after = line != from.Line ||
+                        (!backward && column >= from.Column) ||
+                        (backward && column < from.Column)
                     if after {
                         return .Some(Position { Line = line Column = column })
                     }
@@ -233,10 +195,13 @@ fn colorCodes(color Color, base u64, extended u64) String {
         Default: ""
         Palette(index): {
             if index < 8 return ";" + format.U64(base + u64.From(index))
-            if index < 16 return ";" + format.U64(base + 60 + u64.From(index) - 8)
+            if index < 16 return ";" +
+                format.U64(base + 60 + u64.From(index) - 8)
             ";" + format.U64(extended) + ";5;" + format.U8(index)
         }
-        Rgb(value): ";" + format.U64(extended) + ";2;" + format.U32((value >> 16) & 255) + ";" + format.U32((value >> 8) & 255) + ";" + format.U32(value & 255)
+        Rgb(value): ";" + format.U64(extended) + ";2;" +
+            format.U32((value >> 16) & 255) + ";" +
+            format.U32((value >> 8) & 255) + ";" + format.U32(value & 255)
     }
 }
 
@@ -251,4 +216,85 @@ fn lowerAscii(value String) String {
         at += 1
     }
     target.Text()
+}
+
+fn lineEnd(limited bool, last u64, columns u64) u64 {
+    if !limited || last > columns return columns
+    last
+}
+
+fn usedEnd(row words, start u64, end u64, styled bool) u64 {
+    var used = end
+    while used > start && row.Get(used - 1) == 0 {
+        used -= 1
+    }
+    if styled return used
+    while used > start && cellCode(row.Get(used - 1)) == 0 &&
+        (row.Get(used - 1) & cellCluster()) == 0 {
+        used -= 1
+    }
+    used
+}
+
+fn breakLine(&builder text.Builder, styled bool, current u64) u64 {
+    if styled && current != 0 {
+        put(&builder, escapeChar() + "[0m")
+    }
+    put(&builder, if styled { "\r\n" } else { "\n" })
+    if styled return 0
+    current
+}
+
+fn fontCodes(style Style) String {
+    var codes = ""
+    if style.Bold {
+        codes += ";1"
+    }
+    if style.Dim {
+        codes += ";2"
+    }
+    if style.Italic {
+        codes += ";3"
+    }
+    codes
+}
+
+fn underlineCodes(underline Underline) String {
+    match underline {
+        None: ""
+        Single: ";4"
+        Double: ";4:2"
+        Curly: ";4:3"
+        Dotted: ";4:4"
+        Dashed: ";4:5"
+    }
+}
+
+fn markCodes(style Style) String {
+    var codes = ""
+    if style.Blink {
+        codes += ";5"
+    }
+    if style.Inverse {
+        codes += ";7"
+    }
+    if style.Hidden {
+        codes += ";8"
+    }
+    if style.Strike {
+        codes += ";9"
+    }
+    if style.Overline {
+        codes += ";53"
+    }
+    codes
+}
+
+fn decorationCodes(color Color) String {
+    match color {
+        Default: ""
+        Palette(index): ";58:5:" + format.U8(index)
+        Rgb(value): ";58:2::" + format.U32((value >> 16) & 255) + ":" +
+            format.U32((value >> 8) & 255) + ":" + format.U32(value & 255)
+    }
 }

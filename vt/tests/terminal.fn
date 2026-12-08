@@ -10,7 +10,8 @@ fn esc() String {
 fn expectText(terminal Terminal, line i64, wanted String) void {
     const found = terminal.LineText(line)
     if found != wanted {
-        panic("line " + format.I64(line) + " is [" + found + "], wanted [" + wanted + "]")
+        panic("line " + format.I64(line) + " is [" + found + "], wanted [" +
+            wanted + "]")
     }
 }
 
@@ -75,7 +76,8 @@ test "the program gets answers to its questions" {
 
 test "titles and directories are announced" {
     var terminal = NewTerminal(10, 2, 100)
-    terminal.FeedText(esc() + "]0;hello" + codePointText(7) + esc() + "]7;file:///tmp" + esc() + "\\")
+    terminal.FeedText(esc() + "]0;hello" + codePointText(7) + esc() +
+        "]7;file:///tmp" + esc() + "\\")
     const changes = terminal.TakeChanges()
     expect(changes.Title && changes.Directory)
     expect(terminal.Title() == "hello")
@@ -118,12 +120,23 @@ test "formatted text feeds back to the same look" {
 
 test "keys and pastes are encoded for the program" {
     var terminal = NewTerminal(10, 2, 100)
-    const plain = Modifiers { Shift = false Alt = false Control = false Super = false }
+    const plain = Modifiers {
+        Shift = false
+        Alt = false
+        Control = false
+        Super = false
+    }
     expect(terminal.EncodeKey(.Up, plain) == esc() + "[A")
     terminal.FeedText(esc() + "[?1h" + esc() + "[?2004h")
     expect(terminal.EncodeKey(.Up, plain) == esc() + "OA")
-    expect(terminal.EncodePaste("a\nb") == esc() + "[200~a\rb" + esc() + "[201~")
-    const control = Modifiers { Shift = false Alt = false Control = true Super = false }
+    expect(terminal.EncodePaste("a\nb") == esc() + "[200~a\rb" + esc() +
+        "[201~")
+    const control = Modifiers {
+        Shift = false
+        Alt = false
+        Control = true
+        Super = false
+    }
     expect(terminal.EncodeKey(.Character(99), control) == codePointText(3))
 }
 
