@@ -149,3 +149,14 @@ test "search finds text in the scrollback" {
         None: panic("not found")
     }
 }
+
+test "the alternate screen takes the size set while it was hidden" {
+    var terminal = NewTerminal(10, 3, 100)
+    terminal.Resize(20, 4)
+    terminal.FeedText(esc() + "[?1049h" + "abcdefghijklmnop")
+    expectText(terminal, 0, "abcdefghijklmnop")
+    terminal.FeedText(esc() + "[4;1H" + esc() + "[2Ivis")
+    expectText(terminal, 3, "                vis")
+    terminal.FeedText(esc() + "[?1049l")
+    expect(terminal.Columns() == 20 && terminal.Rows() == 4)
+}

@@ -9,12 +9,12 @@ package sinty.style 0.1.0 sha256:02881d707a13c742c34c77d9a37a173284b26c7fc2d249f
 package sit.cairo 0.1.0 sha256:d8c60cbee85a23fcc3a8f419e9dd2fd1b3e63d9f8c450ff89f0b462e664eb6c6 path ../../sit/foundation/cairo
 package sit.gdk 0.1.0 sha256:51d922fba298817aef79d9e59e2e4ff52770d4b6a30a4357a07886fa22acd40f path ../../sit/foundation/gdk
 package sit.gio 0.1.0 sha256:9bea01ffe2dd8983a1e47b2aca0d99aec47b2b16477bd5045ecf0d125c32d470 path ../../sit/foundation/gio
-package sit.glib 0.1.0 sha256:41e9433540c1c44751cbc77f4088df90b7da5763215e6ee5fd158a94b14b3956 path ../../sit/foundation/glib
+package sit.glib 0.1.0 sha256:f9a41d40618638779af897e332ea4ba1ebe3191eaa5e215f438d7d87da619f11 path ../../sit/foundation/glib
 package sit.gobject 0.1.0 sha256:0f1c1fdda74d03d33186f8f5923383cbb21047668a59ed726a223d29e6b5abf5 path ../../sit/foundation/gobject
 package sit.gtk 0.1.0 sha256:f8406a24527db96c2b3a7be1d837433006e5349ab5c474e0afc2eac91d2dfaf1 path ../../sit/foundation/gtk
 package sit.pango 0.1.0 sha256:ba20a4a8ad7ec63d94256e135d32ef7b5698bbf471ad3dc04fe473b525327815 path ../../sit/foundation/pango
 package texts 0.1.13 sha256:ab79182f14549ba1a68f6a2b6538d8a146d5d1ae2da0faaadceecc5fdee9231f registry foundation
-package vt 0.1.0 sha256:f8c0dafa82340a12b0efc4c20dc9c3137f2982011bd6632efef28d42187759ad path ../vt
+package vt 0.1.0 sha256:9d5df43f08d0b995b0d7ac3758a899228b5eb3d7ce075283bda1b0935d454feb path ../vt
 package vt.gtk 0.1.0 sha256:b3e6f4a7fa0ef50d63f393761446e41c7ecb9ffa776546c6d42416824f718f31 path ../gtk
 edge linux texts
 edge sinty linux
