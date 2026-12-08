@@ -1,29 +1,35 @@
 format foundation.lock/v1
 root vtdemo 0.1.0
 target linux
-package linux 0.2.7 sha256:148d0cd3b4b07b802fe93955e55e4fa3f1d8aa95d7cb7535a49e71759a92d84c path ../../foundation-linux
+package linux 0.2.16 sha256:174df5f68e8a6068978fb6bd446c0a525c7dab388dab2b838506e667d10be317 registry foundation
 package reals 0.1.4 sha256:ff4baa3e7e3e3c7e963f0d016fac9bfda77aea7fbc4105cd24ccb1773ed8786c registry foundation
-package singularity 0.1.0 sha256:b2389a5985cf21de1c0797324e0fab26a6a43dbbac2ecd056ed15fd1825a3f69 path ../../libsingularity/foundation/singularity
-package singularity.style 0.1.0 sha256:94a9509b5515b98a4dbdcab73d542e2f713aa2022d3e924a61ce1508f84edf24 path ../../libsingularity/src
-package sit.gdk 0.1.0 sha256:b65324c2fdae4eed8ed803c8f4ff310482b29439a51daff4cb530b5c1a1f60c1 path ../../sit/foundation/gdk
-package sit.gio 0.1.0 sha256:6d344f9976dbe8bbb82317f802b4e211b0b7481800a42d84c25cf90ca64d7689 path ../../sit/foundation/gio
-package sit.glib 0.1.0 sha256:c84f7e2956c0b51061e8281c90bdf506696ad6d5159c4a68ec655cef6f0894da path ../../sit/foundation/glib
-package sit.gobject 0.1.0 sha256:822527a22379d4538b5ca77e00111535a2882aac180af8046b6e529dd6b521f6 path ../../sit/foundation/gobject
-package sit.gtk 0.1.0 sha256:f47bbe31d8b2b604ba8205ff0f4ff53da10e2f7741b2e4589eb1b8465ea21d6f path ../../sit/foundation/gtk
+package sinty 0.1.0 sha256:d360d7402bf7edb2f804359d6d62ffb29e0b6e974ae6db785cb726ce47e8b1d0 path ../../libsinty/sinty
+package sinty.collections 0.1.0 sha256:e9d1f5f2e8aeee53a55646d54a36ef42c305cd54f1645762b1bcedd810f45954 path ../../libsinty/collections
+package sinty.style 0.1.0 sha256:53d462981a4c5da553b98750c4bef57beb266f6ef176cb5a92ad137e75874901 path ../../libsingularity/src
+package sit.cairo 0.1.0 sha256:d8c60cbee85a23fcc3a8f419e9dd2fd1b3e63d9f8c450ff89f0b462e664eb6c6 path ../../sit/foundation/cairo
+package sit.gdk 0.1.0 sha256:51d922fba298817aef79d9e59e2e4ff52770d4b6a30a4357a07886fa22acd40f path ../../sit/foundation/gdk
+package sit.gio 0.1.0 sha256:9bea01ffe2dd8983a1e47b2aca0d99aec47b2b16477bd5045ecf0d125c32d470 path ../../sit/foundation/gio
+package sit.glib 0.1.0 sha256:41e9433540c1c44751cbc77f4088df90b7da5763215e6ee5fd158a94b14b3956 path ../../sit/foundation/glib
+package sit.gobject 0.1.0 sha256:0f1c1fdda74d03d33186f8f5923383cbb21047668a59ed726a223d29e6b5abf5 path ../../sit/foundation/gobject
+package sit.gtk 0.1.0 sha256:f8406a24527db96c2b3a7be1d837433006e5349ab5c474e0afc2eac91d2dfaf1 path ../../sit/foundation/gtk
 package sit.pango 0.1.0 sha256:ba20a4a8ad7ec63d94256e135d32ef7b5698bbf471ad3dc04fe473b525327815 path ../../sit/foundation/pango
 package texts 0.1.13 sha256:ab79182f14549ba1a68f6a2b6538d8a146d5d1ae2da0faaadceecc5fdee9231f registry foundation
 package vt 0.1.0 sha256:af2ca204435e9d914e1d60dad6bcee4f39e0dfce6cc7c556c18f615a4d719286 path ../vt
-package vt.gtk 0.1.0 sha256:1c28516b310432f6a99c2afcfcb837ade2871397453ddfdaccb7539846d45726 path ../gtk
+package vt.gtk 0.1.0 sha256:b3e6f4a7fa0ef50d63f393761446e41c7ecb9ffa776546c6d42416824f718f31 path ../gtk
 edge linux texts
-edge singularity reals
-edge singularity singularity.style
-edge singularity sit.gdk
-edge singularity sit.gio
-edge singularity sit.glib
-edge singularity sit.gobject
-edge singularity sit.gtk
-edge singularity sit.pango
-edge singularity texts
+edge sinty linux
+edge sinty reals
+edge sinty sinty.collections
+edge sinty sinty.style
+edge sinty sit.cairo
+edge sinty sit.gdk
+edge sinty sit.gio
+edge sinty sit.glib
+edge sinty sit.gobject
+edge sinty sit.gtk
+edge sinty sit.pango
+edge sinty texts
+edge sit.cairo sit.glib
 edge sit.gdk sit.gio
 edge sit.gdk sit.glib
 edge sit.gdk sit.gobject
@@ -39,13 +45,13 @@ edge sit.gtk sit.pango
 edge sit.pango sit.glib
 edge sit.pango sit.gobject
 edge vt.gtk linux
-edge vt.gtk singularity
+edge vt.gtk sinty
 edge vt.gtk sit.gdk
 edge vt.gtk sit.glib
 edge vt.gtk sit.gobject
 edge vt.gtk sit.gtk
 edge vt.gtk vt
-edge vtdemo singularity
+edge vtdemo sinty
 edge vtdemo sit.glib
 edge vtdemo sit.gobject
 edge vtdemo sit.gtk

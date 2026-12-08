@@ -7,7 +7,7 @@ import vt
 import sit.glib
 import sit.gobject
 import sit.gtk
-import singularity
+import sinty
 
 fn nothing() *void {
     // SAFETY: a null pointer is only compared, never dereferenced.
@@ -43,7 +43,7 @@ struct TerminalView {
     area gtk.Widget
     native *void
     terminal own vt.Terminal
-    emitter singularity.Emitter
+    emitter sinty.Emitter
     slot usize
     outer *void
     marker *void

@@ -4,7 +4,7 @@ import std.env
 import std.text
 import sit.glib
 import vt.gtk
-import singularity
+import sinty
 
 fn closeCode() u64 {
     1
@@ -31,13 +31,13 @@ fn setting(name String) String {
 }
 
 fn main() i32 {
-    var runtime = singularity.Start("dev.sinty.vtdemo", "Terminal")
+    var runtime = sinty.Start("dev.sinty.vtdemo", "Terminal")
     const emitter = runtime.Emitter()
     const created = gtk.New(emitter, "", "", "") else {
         return 1
     }
     var terminal = created
-    const window = singularity.NewAppWindow("Terminal", 900, 560, emitter, closeCode())
+    const window = sinty.NewAppWindow("Terminal", 900, 560, emitter, closeCode())
     window.SetContent(terminal.Widget())
     window.Present()
     discard terminal.GrabFocus()

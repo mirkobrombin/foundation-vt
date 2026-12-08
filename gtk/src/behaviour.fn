@@ -7,7 +7,7 @@ import vt
 import sit.glib
 import sit.gobject
 import sit.gtk
-import singularity
+import sinty
 
 methods TerminalView {
     fn connect(&self) void {
@@ -443,7 +443,7 @@ fn isModifierKey(keyval u32) bool {
     keyval >= 65505 && keyval <= 65518
 }
 
-fn emitCodePoints(emitter singularity.Emitter, area usize, value String, kind u64) void {
+fn emitCodePoints(emitter sinty.Emitter, area usize, value String, kind u64) void {
     const raw = bytes.FromText(value)
     const size = raw.Len() else { return }
     var at u64 = 0

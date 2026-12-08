@@ -8,7 +8,7 @@ import vt
 import sit.glib
 import sit.gobject
 import sit.gtk
-import singularity
+import sinty
 
 // Creates a terminal view running a program in `directory`.
 //
@@ -18,7 +18,7 @@ import singularity
 // gets the environment of this process. TERM, COLORTERM and TERM_PROGRAM
 // are always set for the terminal.
 fn New(
-    emitter singularity.Emitter,
+    emitter sinty.Emitter,
     arguments String,
     environment String,
     directory String

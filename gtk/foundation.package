@@ -12,9 +12,9 @@ dependency sit.glib 0.1.0 path ../../sit/foundation/glib
 dependency sit.gobject 0.1.0 path ../../sit/foundation/gobject
 dependency sit.gdk 0.1.0 path ../../sit/foundation/gdk
 dependency sit.gtk 0.1.0 path ../../sit/foundation/gtk
-dependency singularity 0.1.0 path ../../libsingularity/foundation/singularity
+dependency sinty 0.1.0 path ../../libsinty/sinty
 native_link cairo
 native_link pango-1.0
 native_link pangocairo-1.0
-native_link gtk-4
+native_link sit-1
 native_link glib-2.0

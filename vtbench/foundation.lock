@@ -1,7 +1,7 @@
 format foundation.lock/v1
 root vtbench 0.1.0
 target linux
-package linux 0.2.7 sha256:8134a6d175f37629ee4fda506f32f52acaa1ba3fa760d7225561498c0c0a550a registry foundation
+package linux 0.2.16 sha256:174df5f68e8a6068978fb6bd446c0a525c7dab388dab2b838506e667d10be317 registry foundation
 package texts 0.1.13 sha256:ab79182f14549ba1a68f6a2b6538d8a146d5d1ae2da0faaadceecc5fdee9231f registry foundation
 package vt 0.1.0 sha256:af2ca204435e9d914e1d60dad6bcee4f39e0dfce6cc7c556c18f615a4d719286 path ../vt
 edge linux texts

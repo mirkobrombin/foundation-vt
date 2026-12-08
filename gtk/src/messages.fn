@@ -1,7 +1,7 @@
 package vt.gtk
 
 import sit.gobject
-import singularity
+import sinty
 
 fn marker() u64 {
     6196953087261802496
@@ -84,7 +84,7 @@ fn frameTick() u64 {
     15
 }
 
-fn post(emitter singularity.Emitter, area usize, code u64) void {
+fn post(emitter sinty.Emitter, area usize, code u64) void {
     // SAFETY: the address is the drawing area, alive while its controllers emit.
     unsafe {
         emitter.EmitWith(code, gobject.ObjectFrom(pointerFromAddress<*void>(area), false))
