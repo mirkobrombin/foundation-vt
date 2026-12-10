@@ -1,7 +1,7 @@
-package vt.gtk
+package vt.sit
 
-import sit.gobject
 import sinty
+import sit.gobject
 
 fn marker() u64 {
     6196953087261802496
@@ -85,16 +85,20 @@ fn frameTick() u64 {
 }
 
 fn post(emitter sinty.Emitter, area usize, code u64) void {
-    // SAFETY: the address is the drawing area, alive while its controllers emit.
+    // SAFETY: the drawing area lives while controllers emit.
     unsafe {
-        emitter.EmitWith(code, gobject.ObjectFrom(pointerFromAddress<*void>(area), false))
+        emitter.EmitWith(
+            code,
+            gobject.ObjectFrom(pointerFromAddress<*void>(area), false)
+        )
     }
 }
 
 fn pointer(x f64, y f64, button u64, state u64, count u64) u64 {
     const across = pixels(x)
     const down = pixels(y)
-    across | (down << 18) | ((button & 15) << 36) | ((modifierBits(state) & 15) << 40) | ((count & 3) << 44)
+    across | (down << 18) | ((button & 15) << 36) |
+        ((modifierBits(state) & 15) << 40) | ((count & 3) << 44)
 }
 
 struct pointerEvent {

@@ -1,14 +1,11 @@
-package vt.gtk
+package vt.sit
 
-import std.bytes
+import linux
+import sinty
+import sit
 import std.env
 import std.text
-import linux
 import vt
-import sit.glib
-import sit.gobject
-import sit.gtk
-import sinty
 
 // Creates a terminal view running a program in `directory`.
 //
@@ -39,7 +36,11 @@ fn New(
         return .Err("cannot find " + path)
     }
     var started = linux.NewProgram(found, vector)
-    started.Environment = if text.IsEmpty(environment) { childEnvironment(inherited()) } else { childEnvironment(text.Copy(environment)) }
+    started.Environment = if text.IsEmpty(environment) {
+        childEnvironment(inherited())
+    } else {
+        childEnvironment(text.Copy(environment))
+    }
     started.Directory = text.Copy(directory)
     started.Input = pair.Device
     started.Output = pair.Device
@@ -58,7 +59,7 @@ fn New(
     var native = nothing()
     var slot usize = 0
     var buffer usize = 0
-    // SAFETY: calloc returns zeroed memory or null; both are checked before use.
+    // SAFETY: calloc gives zeroed memory or null, both checked.
     unsafe {
         native = drawingAreaNew()
         slot = pointerAddress(allocate(4, 8))
@@ -67,7 +68,7 @@ fn New(
             panic("out of memory")
         }
     }
-    const area = gtk.WidgetFrom(native, false)
+    const area = sit.WidgetFrom(native, false)
     area.SetFocusable(true)
     area.SetCanFocus(true)
     area.SetHexpand(true)
@@ -79,17 +80,17 @@ fn New(
     unsafe {
         marker = drawingAreaNew()
     }
-    const cursorWidget = gtk.WidgetFrom(marker, false)
+    const cursorWidget = sit.WidgetFrom(marker, false)
     cursorWidget.SetCanTarget(false)
     cursorWidget.SetCanFocus(false)
     cursorWidget.SetHalign(.Start)
     cursorWidget.SetValign(.Start)
-    const overlay = gtk.NewOverlay()
+    const overlay = sit.NewOverlay()
     overlay.SetChild(area)
     overlay.AddOverlay(cursorWidget)
     overlay.SetHexpand(true)
     overlay.SetVexpand(true)
-    // SAFETY: the view keeps its own reference to the overlay until it is dropped.
+    // SAFETY: the view holds its own overlay reference.
     unsafe {
         discard objectRefSink(overlay.Pointer())
     }
@@ -239,7 +240,9 @@ fn childEnvironment(body String) String {
         match end {
             Some(at): {
                 const head = text.Slice(rest, 0, at) else { break }
-                const tail = text.Slice(rest, at + 1, text.ByteLen(rest)) else { break }
+                const tail = text.Slice(rest, at + 1, text.ByteLen(rest)) else {
+                    break
+                }
                 entry = head
                 after = tail
             }
@@ -249,12 +252,18 @@ fn childEnvironment(body String) String {
         }
         rest = after
         if text.IsEmpty(entry) continue
-        if text.StartsWith(entry, "TERM=") || text.StartsWith(entry, "COLORTERM=") ||
-            text.StartsWith(entry, "VTE_VERSION=") || text.StartsWith(entry, "COLUMNS=") ||
-            text.StartsWith(entry, "LINES=") || text.StartsWith(entry, "TERM_PROGRAM") {
+        if text.StartsWith(entry, "TERM=") ||
+            text.StartsWith(entry, "COLORTERM=") ||
+            text.StartsWith(entry, "VTE_VERSION=") ||
+            text.StartsWith(entry, "COLUMNS=") ||
+            text.StartsWith(entry, "LINES=") || text.StartsWith(
+            entry,
+            "TERM_PROGRAM"
+        ) {
             continue
         }
         kept += entry + "\0"
     }
-    kept + "TERM=xterm-256color\0COLORTERM=truecolor\0TERM_PROGRAM=Singularity\0"
+    kept +
+        "TERM=xterm-256color\0COLORTERM=truecolor\0TERM_PROGRAM=Singularity\0"
 }

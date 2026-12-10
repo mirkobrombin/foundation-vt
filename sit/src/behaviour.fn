@@ -1,13 +1,13 @@
-package vt.gtk
+package vt.sit
 
-import std.bytes
-import std.text
 import linux
-import vt
+import sinty
+import sit.display
+import sit.gio
 import sit.glib
 import sit.gobject
-import sit.gtk
-import sinty
+import std.bytes
+import vt
 
 methods TerminalView {
     fn connect(&self) void {
@@ -15,11 +15,13 @@ methods TerminalView {
         const area = pointerAddress(self.native)
         const slot = self.slot
         const draw = cCallback<extern c fn(*void, *void, i32, i32, *void) void>(
-            fn(area *void, cairo *void, width i32, height i32) void capture(slot) {
+            fn(area *void, cairo *void, width i32, height i32) void capture(
+                slot
+            ) {
                 discard area
                 discard width
                 discard height
-                // SAFETY: the slot lives as long as the view and holds a live surface or null.
+                // SAFETY: the view owns the slot: a live surface or null.
                 unsafe {
                     const frame = pointerFromAddress<**void>(slot)
                     const surface = *frame
@@ -33,14 +35,23 @@ methods TerminalView {
         const drawNative = $draw.IntoNative()
         // SAFETY: the drawing area is alive and owns the callback from here on.
         unsafe {
-            drawingAreaSetDrawFunc(self.native, drawNative.Function, drawNative.Data, drawNative.Destroy)
+            drawingAreaSetDrawFunc(
+                self.native,
+                drawNative.Function,
+                drawNative.Data,
+                drawNative.Destroy
+            )
         }
-        const drawMarker = cCallback<extern c fn(*void, *void, i32, i32, *void) void>(
-            fn(area *void, cairo *void, width i32, height i32) void capture(slot) {
+        const drawMarker = cCallback<extern c fn(
+            *void, *void, i32, i32, *void
+        ) void>(
+            fn(area *void, cairo *void, width i32, height i32) void capture(
+                slot
+            ) {
                 discard area
                 discard width
                 discard height
-                // SAFETY: the slot lives as long as the view; entry 1 is the cursor and 2, 3 its place.
+                // SAFETY: the view owns the slot: cursor, then its place.
                 unsafe {
                     const frame = pointerFromAddress<**void>(slot)
                     const cursor = *(frame + 1)
@@ -57,22 +68,43 @@ methods TerminalView {
         const markerNative = $drawMarker.IntoNative()
         // SAFETY: the cursor area is alive and owns the callback from here on.
         unsafe {
-            drawingAreaSetDrawFunc(self.marker, markerNative.Function, markerNative.Data, markerNative.Destroy)
+            drawingAreaSetDrawFunc(
+                self.marker,
+                markerNative.Function,
+                markerNative.Data,
+                markerNative.Destroy
+            )
         }
         const resize = cCallback<extern c fn(*void, i32, i32, *void) void>(
-            fn(instance *void, width i32, height i32) void capture(emitter, area) {
+            fn(instance *void, width i32, height i32) void capture(
+                emitter,
+                area
+            ) {
                 discard instance
                 const across = u64.From(width) else { return }
                 const down = u64.From(height) else { return }
-                post(emitter, area, message(resized(), (across & 16777215) | ((down & 16777215) << 24)))
+                post(
+                    emitter,
+                    area,
+                    message(
+                        resized(),
+                        (across & 16777215) | ((down & 16777215) << 24)
+                    )
+                )
             },
             userData = 4
         )
         const resizeNative = $resize.IntoNative()
-        discard gobject.Connect(self.native, "resize", pointerAddress(resizeNative.Function), resizeNative.Data, pointerAddress(resizeNative.Destroy))
+        discard gobject.Connect(
+            self.native,
+            "resize",
+            pointerAddress(resizeNative.Function),
+            resizeNative.Data,
+            pointerAddress(resizeNative.Destroy)
+        )
         var keys = nothing()
         var context = nothing()
-        // SAFETY: the new controller and context are handed to the widget below.
+        // SAFETY: the widget below takes controller and context.
         unsafe {
             keys = keyControllerNew()
             context = imNew()
@@ -80,27 +112,56 @@ methods TerminalView {
             imSetClient(context, self.native)
         }
         self.im = context
-        const pressedKey = cCallback<extern c fn(*void, u32, u32, u32, *void) i32>(
-            fn(instance *void, keyval u32, keycode u32, state u32) i32 capture(emitter, area) {
+        const pressedKey = cCallback<extern c fn(
+            *void, u32, u32, u32, *void
+        ) i32>(
+            fn(instance *void, keyval u32, keycode u32, state u32) i32 capture(
+                emitter,
+                area
+            ) {
                 discard instance
                 discard keycode
                 if isModifierKey(keyval) return 0
-                post(emitter, area, message(keyPressed(), u64.From(keyval) | (modifierBits(u64.From(state)) << 32)))
+                post(
+                    emitter,
+                    area,
+                    message(
+                        keyPressed(),
+                        u64.From(keyval) | (modifierBits(u64.From(state)) << 32)
+                    )
+                )
                 1
             },
             userData = 5
         )
         const pressedNative = $pressedKey.IntoNative()
-        discard gobject.Connect(keys, "key-pressed", pointerAddress(pressedNative.Function), pressedNative.Data, pointerAddress(pressedNative.Destroy))
+        discard gobject.Connect(
+            keys,
+            "key-pressed",
+            pointerAddress(pressedNative.Function),
+            pressedNative.Data,
+            pointerAddress(pressedNative.Destroy)
+        )
         const commit = cCallback<extern c fn(*void, *const u8, *void) void>(
             fn(instance *void, value *const u8) void capture(emitter, area) {
                 discard instance
-                emitCodePoints(emitter, area, glib.TextFromPointer(value), typed())
+                emitCodePoints(
+                    emitter,
+                    area,
+                    glib.TextFromPointer(value),
+                    typed()
+                )
             },
             userData = 3
         )
         const commitNative = $commit.IntoNative()
-        discard gobject.Connect(context, "commit", pointerAddress(commitNative.Function), commitNative.Data, pointerAddress(commitNative.Destroy))
+        discard gobject.Connect(
+            context,
+            "commit",
+            pointerAddress(commitNative.Function),
+            commitNative.Data,
+            pointerAddress(commitNative.Destroy)
+        )
         var click = nothing()
         var motion = nothing()
         var wheel = nothing()
@@ -118,33 +179,58 @@ methods TerminalView {
         const moving = cCallback<extern c fn(*void, f64, f64, *void) void>(
             fn(instance *void, x f64, y f64) void capture(emitter, area) {
                 var state u32 = 0
-                // SAFETY: GTK passes the live controller that emitted the signal.
+                // SAFETY: Sit passes the live controller of the signal.
                 unsafe {
                     state = controllerState(instance)
                 }
-                post(emitter, area, message(moved(), pointer(x, y, 0, u64.From(state), 0)))
+                post(
+                    emitter,
+                    area,
+                    message(moved(), pointer(x, y, 0, u64.From(state), 0))
+                )
             },
             userData = 4
         )
         const movingNative = $moving.IntoNative()
-        discard gobject.Connect(motion, "motion", pointerAddress(movingNative.Function), movingNative.Data, pointerAddress(movingNative.Destroy))
+        discard gobject.Connect(
+            motion,
+            "motion",
+            pointerAddress(movingNative.Function),
+            movingNative.Data,
+            pointerAddress(movingNative.Destroy)
+        )
         const scrolling = cCallback<extern c fn(*void, f64, f64, *void) i32>(
             fn(instance *void, dx f64, dy f64) i32 capture(emitter, area) {
                 discard dx
                 var state u32 = 0
-                // SAFETY: GTK passes the live controller that emitted the signal.
+                // SAFETY: Sit passes the live controller of the signal.
                 unsafe {
                     state = controllerState(instance)
                 }
                 const amount = whole(dy * 100.0) + 1073741824
                 const encoded = u64.From(amount) else { return 1 }
-                post(emitter, area, message(scrolled(), (encoded & 2147483647) | (modifierBits(u64.From(state)) << 32)))
+                post(
+                    emitter,
+                    area,
+                    message(
+                        scrolled(),
+                        (encoded & 2147483647) | (
+                            modifierBits(u64.From(state)) << 32
+                        )
+                    )
+                )
                 1
             },
             userData = 4
         )
         const scrollingNative = $scrolling.IntoNative()
-        discard gobject.Connect(wheel, "scroll", pointerAddress(scrollingNative.Function), scrollingNative.Data, pointerAddress(scrollingNative.Destroy))
+        discard gobject.Connect(
+            wheel,
+            "scroll",
+            pointerAddress(scrollingNative.Function),
+            scrollingNative.Data,
+            pointerAddress(scrollingNative.Destroy)
+        )
         self.connectFocus(focus, "enter", focusIn())
         self.connectFocus(focus, "leave", focusOut())
         // SAFETY: the widget takes ownership of each controller.
@@ -171,20 +257,21 @@ methods TerminalView {
         const readyNative = $ready.IntoNative()
         // SAFETY: GLib owns the callback until the source is removed.
         unsafe {
-            self.watch = unixFdAdd(0, descriptor, 25, readyNative.Function, readyNative.Data, readyNative.Destroy)
+            self.watch = unixFdAdd(
+                0,
+                descriptor,
+                25,
+                readyNative.Function,
+                readyNative.Data,
+                readyNative.Destroy
+            )
         }
         const reading = cCallback<extern c fn(*void, *void, *void) void>(
             fn(source *void, result *void) void capture(emitter, area) {
-                var value = nothing()
-                // SAFETY: GDK passes the clipboard and the result of the read it started.
-                unsafe {
-                    value = pointerCast<*void>(clipboardReadTextFinish(source, result, nothing()))
-                }
-                if isNull(value) return
-                var owned = ""
-                // SAFETY: GDK returned a newly allocated string that TextFromFull frees.
-                unsafe {
-                    owned = glib.TextFromFull(pointerCast<*u8>(value))
+                const clipboard = display.ClipboardFrom(source, false)
+                const read = gio.AsyncResultFrom(result, false)
+                const owned = clipboard.ReadTextFinish(read) else {
+                    return
                 }
                 emitCodePoints(emitter, area, owned, pasted())
                 post(emitter, area, message(pasteEnd(), 0))
@@ -238,22 +325,47 @@ methods TerminalView {
     fn connectClick(self, gesture *void, signal String, kind u64) void {
         const emitter = self.emitter
         const area = pointerAddress(self.native)
-        const handler = cCallback<extern c fn(*void, i32, f64, f64, *void) void>(
-            fn(instance *void, count i32, x f64, y f64) void capture(emitter, kind, area) {
+        const handler = cCallback<extern c fn(
+            *void, i32, f64, f64, *void
+        ) void>(
+            fn(instance *void, count i32, x f64, y f64) void capture(
+                emitter,
+                kind,
+                area
+            ) {
                 var button u32 = 0
                 var state u32 = 0
-                // SAFETY: GTK passes the live gesture that emitted the signal.
+                // SAFETY: Sit passes the live gesture that emitted the signal.
                 unsafe {
                     button = singleCurrentButton(instance)
                     state = controllerState(instance)
                 }
                 const presses = u64.From(count) else { return }
-                post(emitter, area, message(kind, pointer(x, y, u64.From(button), u64.From(state), if presses > 3 { 3 } else { presses })))
+                post(
+                    emitter,
+                    area,
+                    message(
+                        kind,
+                        pointer(
+                            x,
+                            y,
+                            u64.From(button),
+                            u64.From(state),
+                            if presses > 3 { 3 } else { presses }
+                        )
+                    )
+                )
             },
             userData = 5
         )
         const native = $handler.IntoNative()
-        discard gobject.Connect(gesture, signal, pointerAddress(native.Function), native.Data, pointerAddress(native.Destroy))
+        discard gobject.Connect(
+            gesture,
+            signal,
+            pointerAddress(native.Function),
+            native.Data,
+            pointerAddress(native.Destroy)
+        )
     }
 
     fn connectFocus(self, controller *void, signal String, kind u64) void {
@@ -267,12 +379,18 @@ methods TerminalView {
             userData = 2
         )
         const native = $handler.IntoNative()
-        discard gobject.Connect(controller, signal, pointerAddress(native.Function), native.Data, pointerAddress(native.Destroy))
+        discard gobject.Connect(
+            controller,
+            signal,
+            pointerAddress(native.Function),
+            native.Data,
+            pointerAddress(native.Destroy)
+        )
     }
 
     fn loadFonts(&self, description String) void {
         const name = glib.NewCText(description)
-        // SAFETY: Pango copies the description; old ones are freed once replaced.
+        // SAFETY: Pango copies it; the old one is freed once.
         unsafe {
             if !isNull(self.regular) {
                 fontFree(self.regular)
@@ -335,13 +453,18 @@ methods TerminalView {
         if self.cellHeight < 1 {
             self.cellHeight = 1
         }
-        self.terminal.SetCellSize(low32(unsigned(self.cellWidth)), low32(unsigned(self.cellHeight)))
+        self.terminal.SetCellSize(
+            low32(unsigned(self.cellWidth)),
+            low32(unsigned(self.cellHeight))
+        )
     }
 
     fn fit(&self) void {
         if self.width <= 0 || self.height <= 0 return
-        var columns = (self.width - self.padLeft - self.padRight) / self.cellWidth
-        var rows = (self.height - self.padTop - self.padBottom) / self.cellHeight
+        var columns = (self.width - self.padLeft - self.padRight) /
+            self.cellWidth
+        var rows = (self.height - self.padTop - self.padBottom) /
+            self.cellHeight
         if columns < 2 {
             columns = 2
         }
@@ -371,7 +494,7 @@ methods TerminalView {
         var total u64 = 0
         while total < 4194304 {
             var count isize = 0
-            // SAFETY: the buffer holds 65536 bytes and lives as long as the view.
+            // SAFETY: the view owns the 65536-byte buffer.
             unsafe {
                 count = syscall("read", self.control, self.buffer, 65536)
             }
@@ -383,7 +506,10 @@ methods TerminalView {
             const size = u64.From(count) else { break }
             // SAFETY: read filled size bytes of the buffer.
             unsafe {
-                self.terminal.FeedPointer(pointerFromAddress<*const u8>(self.buffer), size)
+                self.terminal.FeedPointer(
+                    pointerFromAddress<*const u8>(self.buffer),
+                    size
+                )
             }
             total += size
         }
@@ -443,7 +569,12 @@ fn isModifierKey(keyval u32) bool {
     keyval >= 65505 && keyval <= 65518
 }
 
-fn emitCodePoints(emitter sinty.Emitter, area usize, value String, kind u64) void {
+fn emitCodePoints(
+    emitter sinty.Emitter,
+    area usize,
+    value String,
+    kind u64
+) void {
     const raw = bytes.FromText(value)
     const size = raw.Len() else { return }
     var at u64 = 0

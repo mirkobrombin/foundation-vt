@@ -1,13 +1,13 @@
-package vt.gtk
+package vt.sit
 
-import std.bytes
-import std.text
 import linux
-import vt
+import sinty
+import sit
 import sit.glib
 import sit.gobject
-import sit.gtk
-import sinty
+import std.bytes
+import std.text
+import vt
 
 fn nothing() *void {
     // SAFETY: a null pointer is only compared, never dereferenced.
@@ -40,7 +40,7 @@ struct Events {
 
 // A terminal on screen running a program on a pseudo-terminal.
 struct TerminalView {
-    area gtk.Widget
+    area sit.Widget
     native *void
     terminal own vt.Terminal
     emitter sinty.Emitter
@@ -120,7 +120,14 @@ struct TerminalView {
 
     fn drop(&self) void {
         self.clearCache()
-        // SAFETY: each resource belongs to the view and is released once here.
+        self.releaseSources()
+        self.releaseFrames()
+        self.releaseText()
+        self.releaseCallbacks()
+    }
+
+    fn releaseSources(&self) void {
+        // SAFETY: each source and descriptor is the view's, released once.
         unsafe {
             if self.watch != 0 {
                 discard sourceRemove(self.watch)
@@ -131,6 +138,12 @@ struct TerminalView {
             if self.control >= 0 {
                 discard syscall("close", self.control)
             }
+        }
+    }
+
+    fn releaseFrames(&self) void {
+        // SAFETY: the frames and buffers are the view's, released once.
+        unsafe {
             const frame = pointerFromAddress<**void>(self.slot)
             if !isNull(*frame) {
                 surfaceFree(*frame)
@@ -144,6 +157,12 @@ struct TerminalView {
             objectUnref(self.outer)
             release(pointerFromAddress<*void>(self.slot))
             release(pointerFromAddress<*void>(self.buffer))
+        }
+    }
+
+    fn releaseText(&self) void {
+        // SAFETY: the fonts, layout and input method are the view's.
+        unsafe {
             if !isNull(self.regular) {
                 fontFree(self.regular)
                 fontFree(self.bold)
@@ -160,20 +179,30 @@ struct TerminalView {
                 imSetClient(self.im, nothing())
                 objectUnref(self.im)
             }
+        }
+    }
+
+    fn releaseCallbacks(&self) void {
+        // SAFETY: each destroy callback runs once on the data it was given.
+        unsafe {
             if self.tickDestroy != 0 {
-                const destroyTick = pointerFromAddress<extern c fn(*void) void>(self.tickDestroy)
+                const destroyTick = pointerFromAddress<extern c fn(*void) void>(
+                    self.tickDestroy
+                )
                 destroyTick(pointerFromAddress<*void>(self.tickData))
             }
             if self.pasteDestroy != 0 {
-                const destroy = pointerFromAddress<extern c fn(*void) void>(self.pasteDestroy)
+                const destroy = pointerFromAddress<extern c fn(*void) void>(
+                    self.pasteDestroy
+                )
                 destroy(pointerFromAddress<*void>(self.pasteData))
             }
         }
     }
 
     // Returns the widget to put in a window.
-    fn Widget(self) gtk.Widget {
-        gtk.WidgetFrom(self.outer, false)
+    fn Widget(self) sit.Widget {
+        sit.WidgetFrom(self.outer, false)
     }
 
     // Moves the keyboard focus to the terminal.
@@ -231,7 +260,12 @@ struct TerminalView {
 
     // Returns the text between two positions, both included, as plain
     // text or with escape sequences for its colours and styles.
-    fn TextRange(self, from vt.Position, to vt.Position, formatted bool) String {
+    fn TextRange(
+        self,
+        from vt.Position,
+        to vt.Position,
+        formatted bool
+    ) String {
         if formatted return self.terminal.FormattedText(from, to)
         self.terminal.Text(from, to, false)
     }
@@ -255,7 +289,10 @@ struct TerminalView {
     fn Contents(self) String {
         const shift = signed(self.terminal.ScrollbackLines())
         const from = vt.Position { Line = 0 - shift Column = 0 }
-        const to = vt.Position { Line = i64.From(self.terminal.Rows()) - 1 Column = self.terminal.Columns() }
+        const to = vt.Position {
+            Line = i64.From(self.terminal.Rows()) - 1
+            Column = self.terminal.Columns()
+        }
         self.terminal.Text(from, to, false)
     }
 
@@ -323,7 +360,15 @@ struct TerminalView {
     // Changes how opaque the default background is, from 0 to 1, for
     // windows that show what is behind them.
     fn SetBackgroundAlpha(&self, alpha f64) void {
-        self.backgroundAlpha = if alpha < 0.0 { 0.0 } else { if alpha > 1.0 { 1.0 } else { alpha } }
+        self.backgroundAlpha = if alpha < 0.0 {
+            0.0
+        } else {
+            if alpha > 1.0 {
+                1.0
+            } else {
+                alpha
+            }
+        }
         self.frameValid = false
         self.Render()
     }
@@ -356,7 +401,13 @@ struct TerminalView {
     }
 
     // Changes the default colours and the palette, as 0xRRGGBB values.
-    fn SetColors(&self, foreground u32, background u32, cursor u32, palette [u32]) void {
+    fn SetColors(
+        &self,
+        foreground u32,
+        background u32,
+        cursor u32,
+        palette [u32]
+    ) void {
         self.terminal.SetColors(foreground, background, cursor, palette)
         self.clearCache()
         self.Render()
@@ -430,7 +481,10 @@ struct TerminalView {
             var column u32 = 0
             while column < columns {
                 const cell = cells.Cell(column)
-                if cell.Cluster != 0 || (cell.Code != 0 && cell.Code != 32) return line
+                if cell.Cluster != 0 || (cell.Code != 0 &&
+                    cell.Code != 32) {
+                    return line
+                }
                 column += 1
             }
             line -= 1
@@ -441,7 +495,10 @@ struct TerminalView {
     // Looks for text from the selection, or the bottom, and selects it.
     fn Search(&self, needle String, backward bool) bool {
         const shift = signed(self.terminal.ScrollbackLines())
-        var start = vt.Position { Line = i64.From(self.terminal.Rows()) - 1 Column = 0 }
+        var start = vt.Position {
+            Line = i64.From(self.terminal.Rows()) - 1
+            Column = 0
+        }
         if self.selected {
             const range = self.selectionRange()
             start = if backward { range.from } else { range.to }
@@ -455,7 +512,8 @@ struct TerminalView {
                 self.anchorLine = at.Line + shift
                 self.anchorColumn = i64.From(at.Column)
                 self.headLine = at.Line + shift
-                self.headColumn = i64.From(at.Column) + signed(text.ByteLen(needle)) - 1
+                self.headColumn = i64.From(at.Column) +
+                    signed(text.ByteLen(needle)) - 1
                 self.selected = true
                 self.block = false
                 const rows = i64.From(self.terminal.Rows())
@@ -514,9 +572,16 @@ struct TerminalView {
             self.fit()
             return
         }
-        if !self.inputEnabled && (kind == keyPressed() || kind == typed() || kind == pasted() || kind == pasteEnd()) {
+        if isTyping(kind) {
+            if self.inputEnabled {
+                self.handleTyping(kind, payload)
+            }
             return
         }
+        self.handlePointer(kind, payload)
+    }
+
+    fn handleTyping(&self, kind u64, payload u64) void {
         if kind == keyPressed() {
             self.key(low32(payload & 4294967295), payload >> 32)
             return
@@ -526,6 +591,18 @@ struct TerminalView {
             self.offset = 0
             return
         }
+        if kind == pasted() {
+            writeCode(&self.paste, payload)
+            return
+        }
+        const finished = replace self.paste with text.NewBuilder()
+        var ended = finished
+        const value = ended.Finish() else { return }
+        self.Write(self.terminal.EncodePaste(value))
+        self.offset = 0
+    }
+
+    fn handlePointer(&self, kind u64, payload u64) void {
         if kind == pressed() || kind == released() || kind == moved() {
             self.mouse(kind, pointerOf(payload))
             return
@@ -535,39 +612,31 @@ struct TerminalView {
             return
         }
         if kind == focusIn() || kind == focusOut() {
-            self.focused = kind == focusIn()
-            // SAFETY: the input method context lives as long as the view.
-            unsafe {
-                if self.focused {
-                    imFocusIn(self.im)
-                }
-                if !self.focused {
-                    imFocusOut(self.im)
-                }
-            }
-            self.Write(self.terminal.EncodeFocus(self.focused))
-            self.blinkOn = true
-            self.updateBlink()
-            self.Render()
+            self.changeFocus(kind == focusIn())
             return
         }
         if kind == blinkTick() {
             if !self.focused || !self.terminal.CursorBlinks() return
             self.blinkOn = !self.blinkOn
             self.paintCursor()
-            return
         }
-        if kind == pasted() {
-            discard self.paste.WriteCodePoint(payload)
-            return
+    }
+
+    fn changeFocus(&self, focused bool) void {
+        self.focused = focused
+        // SAFETY: the input method context lives as long as the view.
+        unsafe {
+            if focused {
+                imFocusIn(self.im)
+            }
+            if !focused {
+                imFocusOut(self.im)
+            }
         }
-        if kind == pasteEnd() {
-            const finished = replace self.paste with text.NewBuilder()
-            var ended = finished
-            const value = ended.Finish() else { return }
-            self.Write(self.terminal.EncodePaste(value))
-            self.offset = 0
-        }
+        self.Write(self.terminal.EncodeFocus(focused))
+        self.blinkOn = true
+        self.updateBlink()
+        self.Render()
     }
 }
 
@@ -576,15 +645,31 @@ struct selectionBounds {
     to vt.Position
 }
 
+fn isTyping(kind u64) bool {
+    kind == keyPressed() || kind == typed() || kind == pasted() ||
+        kind == pasteEnd()
+}
+
 fn escapeText() String {
     codePoint(27)
 }
 
 fn codePoint(value u64) String {
     var builder = text.NewBuilder()
-    discard builder.WriteCodePoint(value)
+    writeCode(&builder, value)
     const done = builder.Finish() else { return "" }
     done
+}
+
+fn writeCode(&out text.Builder, code u64) void {
+    match out.WriteCodePoint(code) {
+        Ok(done): {
+            discard done
+        }
+        Err(error): {
+            discard error
+        }
+    }
 }
 
 fn signed(value u64) i64 {

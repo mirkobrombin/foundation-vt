@@ -1,8 +1,8 @@
-package vt.gtk
+package vt.sit
 
+import sit.glib
 import std.text
 import vt
-import sit.glib
 
 struct cellPoint {
     line i64
@@ -33,11 +33,18 @@ methods TerminalView {
                 self.SetScrollOffset(self.offset + page)
                 return
             }
-            self.SetScrollOffset(if self.offset > page { self.offset - page } else { 0 })
+            self.SetScrollOffset(
+                if self.offset > page { self.offset - page } else { 0 }
+            )
             return
         }
         const mapped = keyFor(keyval)
-        const held = vt.Modifiers { Shift = shift Alt = alt Control = control Super = super }
+        const held = vt.Modifiers {
+            Shift = shift
+            Alt = alt
+            Control = control
+            Super = super
+        }
         match mapped {
             Some(found): {
                 self.send(self.terminal.EncodeKey(found, held))
@@ -88,96 +95,121 @@ methods TerminalView {
 
     fn mouse(&self, kind u64, event pointerEvent) void {
         const at = self.cellAt(event.x, event.y)
-        const tracking = self.terminal.MouseTracking()
-        var reporting = !event.shift
-        match tracking {
-            Off: {
-                reporting = false
-            }
-            _: {}
-        }
-        if reporting && self.offset == 0 && at.line >= 0 {
-            const motionKind = if kind == pressed() { vt.MouseAction.Press } else { if kind == released() { vt.MouseAction.Release } else { vt.MouseAction.Motion } }
-            var button = buttonOf(event.button)
-            if kind == moved() {
-                button = buttonOf(self.pressedButton)
-            }
-            if kind == pressed() {
-                self.pressedButton = event.button
-            }
-            if kind == released() {
-                self.pressedButton = 0
-            }
-            const held = vt.Modifiers { Shift = event.shift Alt = event.alt Control = event.control Super = event.super }
-            const report = self.terminal.EncodeMouse(
-                motionKind,
-                button,
-                low32(unsigned(at.column)),
-                low32(unsigned(at.line)),
-                low32(unsigned(event.x - self.padLeft)),
-                low32(unsigned(event.y - self.padTop)),
-                held
-            )
-            self.Write(report)
+        if self.reportsMouse(event, at) {
+            self.reportMouse(kind, event, at)
             return
         }
         const shift = signed(self.terminal.ScrollbackLines())
         const line = at.line + shift
         if kind == pressed() {
-            if event.button == 2 {
-                self.requestPaste(true)
-                return
-            }
-            if event.button != 1 return
-            self.pressedButton = 1
-            if event.control {
-                self.openLink(at)
-            }
-            if event.count == 2 {
-                self.selectWord(at, shift)
-                return
-            }
-            if event.count >= 3 {
-                self.anchorLine = line
-                self.anchorColumn = 0
-                self.headLine = line
-                self.headColumn = i64.From(self.terminal.Columns()) - 1
-                self.selected = true
-                self.block = false
-                self.selectionChanged = true
-                self.Render()
-                return
-            }
-            self.anchorLine = line
-            self.anchorColumn = at.column
-            self.headLine = line
-            self.headColumn = at.column
-            self.block = event.alt
-            self.selecting = true
-            if self.selected {
-                self.selected = false
-                self.selectionChanged = true
-                self.Render()
-            }
+            self.pressSelection(event, at, shift, line)
             return
         }
         if kind == moved() {
-            if !self.selecting return
-            if line == self.headLine && at.column == self.headColumn return
-            self.headLine = line
-            self.headColumn = at.column
-            self.selected = true
-            self.Render()
+            self.dragSelection(at, line)
             return
         }
         self.pressedButton = 0
-        if self.selecting {
-            self.selecting = false
-            if self.selected {
-                self.selectionChanged = true
-                self.publishPrimary()
-            }
+        if !self.selecting return
+        self.selecting = false
+        if self.selected {
+            self.selectionChanged = true
+            self.publishPrimary()
         }
+    }
+
+    fn reportsMouse(self, event pointerEvent, at cellPoint) bool {
+        if event.shift || self.offset != 0 || at.line < 0 return false
+        match self.terminal.MouseTracking() {
+            Off: false
+            _: true
+        }
+    }
+
+    fn reportMouse(&self, kind u64, event pointerEvent, at cellPoint) void {
+        var button = buttonOf(event.button)
+        if kind == moved() {
+            button = buttonOf(self.pressedButton)
+        }
+        if kind == pressed() {
+            self.pressedButton = event.button
+        }
+        if kind == released() {
+            self.pressedButton = 0
+        }
+        const held = vt.Modifiers {
+            Shift = event.shift
+            Alt = event.alt
+            Control = event.control
+            Super = event.super
+        }
+        const report = self.terminal.EncodeMouse(
+            mouseAction(kind),
+            button,
+            low32(unsigned(at.column)),
+            low32(unsigned(at.line)),
+            low32(unsigned(event.x - self.padLeft)),
+            low32(unsigned(event.y - self.padTop)),
+            held
+        )
+        self.Write(report)
+    }
+
+    fn pressSelection(
+        &self,
+        event pointerEvent,
+        at cellPoint,
+        shift i64,
+        line i64
+    ) void {
+        if event.button == 2 {
+            self.requestPaste(true)
+            return
+        }
+        if event.button != 1 return
+        self.pressedButton = 1
+        if event.control {
+            self.openLink(at)
+        }
+        if event.count == 2 {
+            self.selectWord(at, shift)
+            return
+        }
+        if event.count >= 3 {
+            self.selectLine(line)
+            return
+        }
+        self.anchorLine = line
+        self.anchorColumn = at.column
+        self.headLine = line
+        self.headColumn = at.column
+        self.block = event.alt
+        self.selecting = true
+        if self.selected {
+            self.selected = false
+            self.selectionChanged = true
+            self.Render()
+        }
+    }
+
+    fn selectLine(&self, line i64) void {
+        self.anchorLine = line
+        self.anchorColumn = 0
+        self.headLine = line
+        self.headColumn = i64.From(self.terminal.Columns()) - 1
+        self.selected = true
+        self.block = false
+        self.selectionChanged = true
+        self.Render()
+    }
+
+    fn dragSelection(&self, at cellPoint, line i64) void {
+        if !self.selecting return
+        if line == self.headLine && at.column == self.headColumn return
+        self.headLine = line
+        self.headColumn = at.column
+        self.selected = true
+        self.Render()
     }
 
     fn openLink(&self, at cellPoint) void {
@@ -198,7 +230,9 @@ methods TerminalView {
             first -= 1
         }
         var last = at.column
-        while last + 1 < columns && isWordCell(row.Cell(low32(unsigned(last + 1)))) {
+        while last + 1 < columns && isWordCell(
+            row.Cell(low32(unsigned(last + 1)))
+        ) {
             last += 1
         }
         self.anchorLine = at.line + shift
@@ -226,7 +260,9 @@ methods TerminalView {
         var startColumn = self.anchorColumn
         var endLine = self.headLine
         var endColumn = self.headColumn
-        if endLine < startLine || (endLine == startLine && endColumn < startColumn) {
+        if endLine < startLine || (
+            endLine == startLine && endColumn < startColumn
+        ) {
             startLine = self.headLine
             startColumn = self.headColumn
             endLine = self.anchorLine
@@ -238,8 +274,14 @@ methods TerminalView {
             endColumn = swap
         }
         selectionBounds {
-            from = vt.Position { Line = startLine - shift Column = low32(unsigned(startColumn)) }
-            to = vt.Position { Line = endLine - shift Column = low32(unsigned(endColumn)) }
+            from = vt.Position {
+                Line = startLine - shift
+                Column = low32(unsigned(startColumn))
+            }
+            to = vt.Position {
+                Line = endLine - shift
+                Column = low32(unsigned(endColumn))
+            }
         }
     }
 
@@ -249,7 +291,9 @@ methods TerminalView {
         var startColumn = self.anchorColumn
         var endLine = self.headLine
         var endColumn = self.headColumn
-        if endLine < startLine || (endLine == startLine && endColumn < startColumn) {
+        if endLine < startLine || (
+            endLine == startLine && endColumn < startColumn
+        ) {
             startLine = self.headLine
             startColumn = self.headColumn
             endLine = self.anchorLine
@@ -257,8 +301,16 @@ methods TerminalView {
         }
         if line < startLine || line > endLine return false
         if self.block {
-            const low = if startColumn < endColumn { startColumn } else { endColumn }
-            const high = if startColumn < endColumn { endColumn } else { startColumn }
+            const low = if startColumn < endColumn {
+                startColumn
+            } else {
+                endColumn
+            }
+            const high = if startColumn < endColumn {
+                endColumn
+            } else {
+                startColumn
+            }
             return column >= low && column <= high
         }
         if line == startLine && column < startColumn return false
@@ -278,9 +330,20 @@ methods TerminalView {
             _: {}
         }
         if reporting && amount != 0 {
-            const button = if amount < 0 { vt.MouseButton.WheelUp } else { vt.MouseButton.WheelDown }
-            const held = vt.Modifiers { Shift = false Alt = (modifiers & 4) != 0 Control = (modifiers & 2) != 0 Super = false }
-            self.Write(self.terminal.EncodeMouse(.Press, button, 0, 0, 0, 0, held))
+            const button = if amount < 0 {
+                vt.MouseButton.WheelUp
+            } else {
+                vt.MouseButton.WheelDown
+            }
+            const held = vt.Modifiers {
+                Shift = false
+                Alt = (modifiers & 4) != 0
+                Control = (modifiers & 2) != 0
+                Super = false
+            }
+            self.Write(
+                self.terminal.EncodeMouse(.Press, button, 0, 0, 0, 0, held)
+            )
             return
         }
         const total = self.scrollRest + amount
@@ -290,7 +353,12 @@ methods TerminalView {
         if self.terminal.WheelSendsArrows() {
             const key = if lines < 0 { vt.Key.Up } else { vt.Key.Down }
             var count i64 = if lines < 0 { 0 - lines } else { lines }
-            const plain = vt.Modifiers { Shift = false Alt = false Control = false Super = false }
+            const plain = vt.Modifiers {
+                Shift = false
+                Alt = false
+                Control = false
+                Super = false
+            }
             while count > 0 {
                 self.Write(self.terminal.EncodeKey(key, plain))
                 count -= 1
@@ -302,17 +370,25 @@ methods TerminalView {
             return
         }
         const down = unsigned(lines)
-        self.SetScrollOffset(if self.offset > down { self.offset - down } else { 0 })
+        self.SetScrollOffset(
+            if self.offset > down { self.offset - down } else { 0 }
+        )
     }
 
     fn requestPaste(self, primary bool) void {
         // SAFETY: the paste callback lives as long as the view.
         unsafe {
-            const source = if primary { widgetPrimary(self.native) } else { widgetClipboard(self.native) }
+            const source = if primary {
+                widgetPrimary(self.native)
+            } else {
+                widgetClipboard(self.native)
+            }
             clipboardReadText(
                 source,
                 nothing(),
-                pointerFromAddress<extern c fn(*void, *void, *void) void>(self.pasteFunction),
+                pointerFromAddress<extern c fn(
+                    *void, *void, *void
+                ) void>(self.pasteFunction),
                 pointerFromAddress<*void>(self.pasteData)
             )
         }
@@ -327,7 +403,9 @@ fn isWordCell(cell vt.Cell) bool {
     if code >= 48 && code <= 57 return true
     if code >= 65 && code <= 90 return true
     if code >= 97 && code <= 122 return true
-    code == 45 || code == 95 || code == 46 || code == 47 || code == 126 || code == 43 || code == 58 || code == 64 || code == 37 || code == 61 || code == 63 || code == 38 || code == 35
+    code == 45 || code == 95 || code == 46 || code == 47 || code == 126 ||
+        code == 43 || code == 58 || code == 64 || code == 37 || code == 61 ||
+        code == 63 || code == 38 || code == 35
 }
 
 fn buttonOf(button u64) vt.MouseButton {
@@ -343,16 +421,28 @@ fn keyFor(keyval u32) Option<vt.Key> {
     if keyval == 65289 || keyval == 65056 return .Some(.Tab)
     if keyval == 65288 return .Some(.Backspace)
     if keyval == 65307 return .Some(.Escape)
+    arrowKey(keyval)
+}
+
+fn arrowKey(keyval u32) Option<vt.Key> {
     if keyval == 65362 || keyval == 65431 return .Some(.Up)
     if keyval == 65364 || keyval == 65433 return .Some(.Down)
     if keyval == 65361 || keyval == 65430 return .Some(.Left)
     if keyval == 65363 || keyval == 65432 return .Some(.Right)
+    pageKey(keyval)
+}
+
+fn pageKey(keyval u32) Option<vt.Key> {
     if keyval == 65360 || keyval == 65429 return .Some(.Home)
     if keyval == 65367 || keyval == 65436 return .Some(.End)
     if keyval == 65365 || keyval == 65434 return .Some(.PageUp)
     if keyval == 65366 || keyval == 65435 return .Some(.PageDown)
     if keyval == 65379 || keyval == 65438 return .Some(.Insert)
     if keyval == 65535 || keyval == 65439 return .Some(.Delete)
+    keypadKey(keyval)
+}
+
+fn keypadKey(keyval u32) Option<vt.Key> {
     if keyval >= 65470 && keyval <= 65505 {
         return .Some(.Function(low8(u64.From(keyval - 65469))))
     }
@@ -370,4 +460,10 @@ fn keyFor(keyval u32) Option<vt.Key> {
 fn low8(value u64) u8 {
     const converted = u8.From(value & 255) else { return 0 }
     converted
+}
+
+fn mouseAction(kind u64) vt.MouseAction {
+    if kind == pressed() return vt.MouseAction.Press
+    if kind == released() return vt.MouseAction.Release
+    vt.MouseAction.Motion
 }

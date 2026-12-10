@@ -3,9 +3,10 @@ name vtdemo
 version 0.1.0
 language 1
 fcs strict
+target linux
 source src
-dependency vt.gtk 0.1.0 path ../gtk
-dependency sinty 0.1.0 path ../../libsinty/sinty
-dependency sit.glib 0.1.0 path ../../sit/foundation/glib
-dependency sit.gobject 0.1.0 path ../../sit/foundation/gobject
-dependency sit.gtk 0.1.0 path ../../sit/foundation/gtk
+dependency vt.sit 0.1.0 path ../sit
+dependency sinty ^0.1.1 registry foundation
+dependency sit.glib ^0.1.7 registry foundation
+dependency sit.gobject ^0.1.5 registry foundation
+dependency sit ^0.1.4 registry foundation

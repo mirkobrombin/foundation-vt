@@ -1,7 +1,7 @@
 package main
 
-import std.env
 import linux
+import std.env
 import vt
 
 fn main() i32 {

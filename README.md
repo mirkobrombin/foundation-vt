@@ -1,6 +1,6 @@
 # vt
 
-A terminal emulator in Foundation: the screen state of an xterm-compatible terminal, and a GTK 4
+A terminal emulator in Foundation: the screen state of an xterm-compatible terminal, and a SIT
 widget that draws it and runs a program on a pseudo-terminal.
 
 ## Packages
@@ -15,7 +15,7 @@ widget that draws it and runs a program on a pseudo-terminal.
   - `Line`, `Cell` and `CellAt` read the screen; `Text`, `LineText` and `FormattedText` return
     it as text, plain or with escape sequences. `Find` searches the screen and the scrollback.
   - `TakeChanges`, `LineDamaged` and `ClearDamage` say which lines to draw again.
-- `vt.gtk` is the widget, `TerminalView`. It starts a program on a pseudo-terminal, draws with
+- `vt.sit` is the widget, `TerminalView`. It starts a program on a pseudo-terminal, draws with
   Pango and Cairo, handles keys, input methods, the mouse, selection, both clipboards and
   scrolling, and reports what happened through `TakeEvents`: title, directory, bell, selection,
   contents, size and the end of the program.
@@ -28,10 +28,9 @@ widget that draws it and runs a program on a pseudo-terminal.
 
 ## Building
 
-The packages build with the Foundation SDK. `vt.gtk` and `vtdemo` expect the `foundation`
-branches of [sit](https://github.com/singularityos-lab/sit) and
-[libsingularity](https://github.com/singularityos-lab/libsingularity) checked out next to this
-repository; `linux` comes from the Foundation registry.
+The packages build with the Foundation SDK and take their dependencies, the SIT bindings and
+`sinty` among them, from the Foundation registry. `vt.sit` and `vtdemo` link against the SIT
+library, `sit-1`.
 
 ```
 foundation check .
