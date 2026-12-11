@@ -125,7 +125,9 @@ fn New(
         tickFunction = 0
         tickData = 0
         tickDestroy = 0
-        tickPending = false
+        tickId = 0
+        resizeHandler = 0
+        commitHandler = 0
         rowCache = vt.NewRowStore(0, 0)
         rowSurfaces = 0
         rowExtras = 0
@@ -165,9 +167,6 @@ fn New(
         selectionChanged = false
         exited = false
         status = 0
-        pasteFunction = 0
-        pasteData = 0
-        pasteDestroy = 0
         link = ""
         linkClicked = false
         contentsChanged = false

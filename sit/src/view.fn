@@ -70,7 +70,9 @@ struct TerminalView {
     tickFunction usize
     tickData usize
     tickDestroy usize
-    tickPending bool
+    tickId u32
+    resizeHandler u64
+    commitHandler u64
     rowCache own vt.RowStore
     rowSurfaces usize
     rowExtras usize
@@ -110,15 +112,13 @@ struct TerminalView {
     selectionChanged bool
     exited bool
     status i32
-    pasteFunction usize
-    pasteData usize
-    pasteDestroy usize
     link String
     linkClicked bool
     contentsChanged bool
     resizedCells bool
 
     fn drop(&self) void {
+        self.disconnect()
         self.clearCache()
         self.releaseSources()
         self.releaseFrames()
@@ -191,12 +191,7 @@ struct TerminalView {
                 )
                 destroyTick(pointerFromAddress<*void>(self.tickData))
             }
-            if self.pasteDestroy != 0 {
-                const destroy = pointerFromAddress<extern c fn(*void) void>(
-                    self.pasteDestroy
-                )
-                destroy(pointerFromAddress<*void>(self.pasteData))
-            }
+
         }
     }
 

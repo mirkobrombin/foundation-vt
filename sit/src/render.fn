@@ -32,11 +32,10 @@ fn real(value i64) f64 {
 methods TerminalView {
     // Asks for the terminal to be drawn again at the next frame.
     fn Render(&self) void {
-        if self.tickPending || self.tickFunction == 0 return
-        self.tickPending = true
+        if self.tickId != 0 || self.tickFunction == 0 return
         // SAFETY: the view owns the tick callback for its lifetime.
         unsafe {
-            discard sit.AddTickCallback(
+            self.tickId = sit.AddTickCallback(
                 self.native,
                 pointerFromAddress<extern c fn(
                     *void, *void, *void
@@ -48,7 +47,7 @@ methods TerminalView {
     }
 
     fn paint(&self) void {
-        self.tickPending = false
+        self.tickId = 0
         if self.width <= 0 || self.height <= 0 return
         const palette = self.colors()
         const rows = u64.From(self.terminal.Rows())

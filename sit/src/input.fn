@@ -1,6 +1,11 @@
 package vt.sit
 
+import sinty
+import sit
+import sit.display
+import sit.gio
 import sit.glib
+import sit.gobject
 import std.text
 import vt
 
@@ -376,22 +381,33 @@ methods TerminalView {
     }
 
     fn requestPaste(self, primary bool) void {
-        // SAFETY: the paste callback lives as long as the view.
+        var source = nothing()
+        // SAFETY: the live drawing area exposes its clipboard.
         unsafe {
-            const source = if primary {
+            source = if primary {
                 widgetPrimary(self.native)
             } else {
                 widgetClipboard(self.native)
             }
-            clipboardReadText(
-                source,
-                nothing(),
-                pointerFromAddress<extern c fn(
-                    *void, *void, *void
-                ) void>(self.pasteFunction),
-                pointerFromAddress<*void>(self.pasteData)
-            )
         }
+        const clipboard = display.ClipboardFrom(source, false)
+        const area = sit.WidgetFrom(self.native, false)
+        const emitter = self.emitter
+        clipboard.ReadTextAsync(
+            gio.CancellableFromNullable(nothing()),
+            fn(owner gobject.Object, result gio.AsyncResult) void capture(
+                $area,
+                emitter
+            ) {
+                const pointer = area.Pointer()
+                if !sinty.ObjectHas(pointer, "vt-sit-active") return
+                const current = display.ClipboardFrom(owner.Pointer(), false)
+                const value = current.ReadTextFinish(result) else { return }
+                const address = pointerAddress(pointer)
+                emitCodePoints(emitter, address, value, pasted())
+                post(emitter, address, message(pasteEnd(), 0))
+            }
+        )
     }
 }
 

@@ -1,0 +1,239 @@
+package vt.sit
+
+import sinty
+import sit.glib
+
+extern c fn terminalBind(
+    handle *void,
+    command extern c fn(u32, *const u8, i64, *const u32, *void) i64,
+    data *void,
+    destroy extern c fn(*void) void,
+    widget *void
+) void as vt_sit_terminal_bind
+
+extern c fn terminalNotifyExit(
+    handle *void,
+    status i32
+) void as vt_sit_terminal_notify_exit
+
+fn commandWrite() u32 {
+    1
+}
+
+fn commandFont() u32 {
+    2
+}
+
+fn commandScrollback() u32 {
+    3
+}
+
+fn commandColors() u32 {
+    4
+}
+
+fn commandCopy() u32 {
+    5
+}
+
+fn commandPaste() u32 {
+    6
+}
+
+fn commandSelectAll() u32 {
+    7
+}
+
+fn commandReset() u32 {
+    8
+}
+
+fn commandFocus() u32 {
+    9
+}
+
+// Starts a terminal for a C program and binds it to the handle the C
+// side allocated; the handle stays unbound when the program cannot
+// start.
+//
+// SAFETY: arguments must point to length readable UTF-8 bytes or null when
+// length is zero; directory must be null or NUL-terminated; handle must be
+// a live C terminal wrapper pointer.
+extern c fn createTerminal(
+    arguments *const u8,
+    length usize,
+    directory *const u8,
+    handle *void
+) *void as vt_sit_terminal_create {
+    const hosted = sinty.NewHostedEmitter(fn(event sinty.Event) void capture(
+            handle
+        ) {
+            forwardEvent(handle, event.Code)
+        })
+    const program = argumentText(arguments, length)
+    const made = New(
+        hosted.Emitter(),
+        program,
+        "",
+        glib.TextFromPointer(directory)
+    ) else {
+        return handle
+    }
+    const created = made
+    const widget = created.Widget().Pointer()
+    const command = cCallback<
+    extern c fn(u32, *const u8, i64, *const u32, *void) i64
+    >(
+        fn(
+            kind u32,
+            value *const u8,
+            number i64,
+            colors *const u32
+        ) i64 capture(
+            var $created,
+            $hosted,
+            handle
+        ) {
+            runCommand(&created, handle, kind, value, number, colors)
+        }
+    )
+    const native = $command.IntoNative()
+    // SAFETY: the handle owns the closure and releases it through Destroy.
+    unsafe {
+        terminalBind(
+            handle,
+            native.Function,
+            native.Data,
+            native.Destroy,
+            widget
+        )
+    }
+    handle
+}
+
+fn argumentText(arguments *const u8, length usize) String {
+    if isNull(arguments) || length == 0 return ""
+    var text = ""
+    var start usize = 0
+    var index usize = 0
+    while index < length {
+        // SAFETY: the C side passes length readable bytes.
+        unsafe {
+            if *(arguments + index) == 0 {
+                text += glib.TextFromPointer(arguments + start) + "\0"
+                start = index + 1
+            }
+        }
+        index += 1
+    }
+    text
+}
+
+fn forwardEvent(handle *void, code u64) void {
+    const number = i64.From(code) else {
+        return
+    }
+    // SAFETY: the handle outlives the hosted emitter it owns.
+    unsafe {
+        discard callTerminal(
+            handle,
+            0,
+            null<*const u8>(),
+            number,
+            null<*const u32>()
+        )
+    }
+}
+
+extern c fn callTerminal(
+    handle *void,
+    kind u32,
+    value *const u8,
+    number i64,
+    colors *const u32
+) i64 as vt_sit_terminal_call
+
+fn runCommand(
+    &screen TerminalView,
+    handle *void,
+    kind u32,
+    value *const u8,
+    number i64,
+    colors *const u32
+) i64 {
+    if kind == 0 {
+        const code = u64.From(number) else {
+            return 0
+        }
+        handleEvent(&screen, handle, code)
+        return 0
+    }
+    if kind == commandWrite() {
+        screen.Write(glib.TextFromPointer(value))
+        return 0
+    }
+    if kind == commandFont() {
+        screen.SetFont(glib.TextFromPointer(value))
+        return 0
+    }
+    if kind == commandScrollback() {
+        const lines = u32.From(number) else {
+            return 0
+        }
+        screen.SetScrollbackLines(lines)
+        return 0
+    }
+    if kind == commandColors() {
+        applyColors(&screen, colors)
+        return 0
+    }
+    runAction(&screen, kind, number)
+}
+
+fn runAction(&screen TerminalView, kind u32, number i64) i64 {
+    if kind == commandCopy() {
+        screen.Copy()
+        return 0
+    }
+    if kind == commandPaste() {
+        screen.Paste()
+        return 0
+    }
+    if kind == commandSelectAll() {
+        screen.SelectAll()
+        return 0
+    }
+    if kind == commandReset() {
+        screen.Reset(number != 0)
+        return 0
+    }
+    if kind == commandFocus() && screen.GrabFocus() return 1
+    0
+}
+
+fn handleEvent(&screen TerminalView, handle *void, code u64) void {
+    if !Owns(code) return
+    screen.Handle(code)
+    const events = screen.TakeEvents()
+    if !events.Exited return
+    // SAFETY: the handle is alive while its closure runs.
+    unsafe {
+        terminalNotifyExit(handle, screen.ExitStatus())
+    }
+}
+
+fn applyColors(&screen TerminalView, colors *const u32) void {
+    if isNull(colors) return
+    var palette [16]u32 = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ]
+    var index usize = 0
+    // SAFETY: the C side passes the three base colours and 16 more.
+    unsafe {
+        while index < 16 {
+            palette[index] = *(colors + index + 3)
+            index += 1
+        }
+        screen.SetColors(*colors, *(colors + 1), *(colors + 2), palette)
+    }
+}

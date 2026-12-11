@@ -1,0 +1,216 @@
+package vt.sit
+
+extern c fn nativeTerminalSpawn(
+    argv **const u8,
+    directory *const u8,
+    exited extern c fn(*void, i32, *void) void,
+    data *void
+) *void as vt_sit_native_new
+
+// Starts a program in a SIT terminal and returns its owned handle.
+//
+// SAFETY: argv is a terminated array of terminated strings. directory
+// is null or terminated. The callback and data outlive the handle.
+extern c fn Spawn(
+    argv **const u8,
+    directory *const u8,
+    exited extern c fn(*void, i32, *void) void,
+    data *void
+) *void as vt_sit_terminal_new {
+    // SAFETY: the C caller keeps argv and callback data alive as required.
+    unsafe {
+        return nativeTerminalSpawn(argv, directory, exited, data)
+    }
+}
+
+extern c fn nativeTerminalGetWidget(
+    handle *void
+) *void as vt_sit_native_get_widget
+
+// Returns the borrowed widget for a terminal.
+//
+// SAFETY: handle is null or live. The widget is valid until free.
+extern c fn GetWidget(
+    handle *void
+) *void as vt_sit_terminal_get_widget {
+    // SAFETY: The caller supplies a live terminal handle or null.
+    unsafe {
+        return nativeTerminalGetWidget(handle)
+    }
+}
+
+extern c fn nativeTerminalFeedChild(
+    handle *void,
+    text *const u8
+) void as vt_sit_native_feed_child
+
+// Sends text to the program running in the terminal.
+//
+// SAFETY: handle is null or live. text is null or NUL-terminated.
+extern c fn FeedChild(
+    handle *void,
+    text *const u8
+) void as vt_sit_terminal_feed_child {
+    // SAFETY: the handle is live or null and any text is NUL-terminated.
+    unsafe {
+        nativeTerminalFeedChild(handle, text)
+    }
+}
+
+extern c fn nativeTerminalSetFont(
+    handle *void,
+    description *const u8
+) void as vt_sit_native_set_font
+
+// Updates the terminal font using a Pango font description.
+//
+// SAFETY: handle is null or live. description is null or NUL-terminated.
+extern c fn SetFont(
+    handle *void,
+    description *const u8
+) void as vt_sit_terminal_set_font {
+    // SAFETY: the handle is live or null and any text is NUL-terminated.
+    unsafe {
+        nativeTerminalSetFont(handle, description)
+    }
+}
+
+extern c fn nativeTerminalSetScrollbackLines(
+    handle *void,
+    lines u32
+) void as vt_sit_native_set_scrollback_lines
+
+// Sets the maximum number of scrollback lines.
+//
+// SAFETY: handle is null or live.
+extern c fn SetScrollbackLines(
+    handle *void,
+    lines u32
+) void as vt_sit_terminal_set_scrollback_lines {
+    // SAFETY: The caller supplies a live terminal handle or null.
+    unsafe {
+        nativeTerminalSetScrollbackLines(handle, lines)
+    }
+}
+
+extern c fn nativeTerminalSetColors(
+    handle *void,
+    foreground u32,
+    background u32,
+    cursor u32,
+    palette *const u32
+) void as vt_sit_native_set_colors
+
+// Sets the foreground, background, cursor and ANSI palette.
+//
+// SAFETY: handle is null or live. palette is null or has 16 colors.
+extern c fn SetColors(
+    handle *void,
+    foreground u32,
+    background u32,
+    cursor u32,
+    palette *const u32
+) void as vt_sit_terminal_set_colors {
+    // SAFETY: a live handle and a 16-color palette may each be null.
+    unsafe {
+        nativeTerminalSetColors(handle, foreground, background, cursor, palette)
+    }
+}
+
+extern c fn nativeTerminalCopyClipboard(
+    handle *void
+) void as vt_sit_native_copy_clipboard
+
+// Copies the selection to the clipboard.
+//
+// SAFETY: handle is null or live.
+extern c fn CopyClipboard(
+    handle *void
+) void as vt_sit_terminal_copy_clipboard {
+    // SAFETY: The caller supplies a live terminal handle or null.
+    unsafe {
+        nativeTerminalCopyClipboard(handle)
+    }
+}
+
+extern c fn nativeTerminalPasteClipboard(
+    handle *void
+) void as vt_sit_native_paste_clipboard
+
+// Pastes clipboard text into the running program.
+//
+// SAFETY: handle is null or live.
+extern c fn PasteClipboard(
+    handle *void
+) void as vt_sit_terminal_paste_clipboard {
+    // SAFETY: The caller supplies a live terminal handle or null.
+    unsafe {
+        nativeTerminalPasteClipboard(handle)
+    }
+}
+
+extern c fn nativeTerminalSelectAll(
+    handle *void
+) void as vt_sit_native_select_all
+
+// Selects the current terminal contents.
+//
+// SAFETY: handle is null or live.
+extern c fn SelectAll(
+    handle *void
+) void as vt_sit_terminal_select_all {
+    // SAFETY: The caller supplies a live terminal handle or null.
+    unsafe {
+        nativeTerminalSelectAll(handle)
+    }
+}
+
+extern c fn nativeTerminalReset(
+    handle *void,
+    clearHistory i32
+) void as vt_sit_native_reset
+
+// Resets the terminal and clears history when requested.
+//
+// SAFETY: handle is null or live.
+extern c fn Reset(
+    handle *void,
+    clearHistory i32
+) void as vt_sit_terminal_reset {
+    // SAFETY: The caller supplies a live terminal handle or null.
+    unsafe {
+        nativeTerminalReset(handle, clearHistory)
+    }
+}
+
+extern c fn nativeTerminalGrabFocus(
+    handle *void
+) i32 as vt_sit_native_grab_focus
+
+// Moves input focus to the terminal.
+//
+// SAFETY: handle is null or live.
+extern c fn GrabFocus(
+    handle *void
+) i32 as vt_sit_terminal_grab_focus {
+    // SAFETY: The caller supplies a live terminal handle or null.
+    unsafe {
+        return nativeTerminalGrabFocus(handle)
+    }
+}
+
+extern c fn nativeTerminalFree(
+    handle *void
+) void as vt_sit_native_free
+
+// Releases the terminal and its callbacks.
+//
+// SAFETY: handle is null or an owned live pointer. Release it once.
+extern c fn Free(
+    handle *void
+) void as vt_sit_terminal_free {
+    // SAFETY: The caller supplies a live terminal handle or null.
+    unsafe {
+        nativeTerminalFree(handle)
+    }
+}

@@ -204,13 +204,6 @@ extern c fn clipboardSetText(
     text *const u8
 ) void as sit_clipboard_set_text
 
-extern c fn clipboardReadText(
-    clipboard *void,
-    cancellable *void,
-    done extern c fn(*void, *void, *void) void,
-    data *void
-) void as sit_clipboard_read_text_async
-
 extern c fn unixFdAdd(
     priority i32,
     descriptor i32,

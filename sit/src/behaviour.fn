@@ -2,8 +2,8 @@ package vt.sit
 
 import linux
 import sinty
+import sit
 import sit.display
-import sit.gio
 import sit.glib
 import sit.gobject
 import std.bytes
@@ -11,6 +11,7 @@ import vt
 
 methods TerminalView {
     fn connect(&self) void {
+        sinty.SetObjectText(self.native, "vt-sit-active", "1")
         const emitter = self.emitter
         const area = pointerAddress(self.native)
         const slot = self.slot
@@ -95,7 +96,7 @@ methods TerminalView {
             userData = 4
         )
         const resizeNative = $resize.IntoNative()
-        discard gobject.Connect(
+        self.resizeHandler = gobject.Connect(
             self.native,
             "resize",
             pointerAddress(resizeNative.Function),
@@ -155,7 +156,7 @@ methods TerminalView {
             userData = 3
         )
         const commitNative = $commit.IntoNative()
-        discard gobject.Connect(
+        self.commitHandler = gobject.Connect(
             context,
             "commit",
             pointerAddress(commitNative.Function),
@@ -266,22 +267,6 @@ methods TerminalView {
                 readyNative.Destroy
             )
         }
-        const reading = cCallback<extern c fn(*void, *void, *void) void>(
-            fn(source *void, result *void) void capture(emitter, area) {
-                const clipboard = display.ClipboardFrom(source, false)
-                const read = gio.AsyncResultFrom(result, false)
-                const owned = clipboard.ReadTextFinish(read) else {
-                    return
-                }
-                emitCodePoints(emitter, area, owned, pasted())
-                post(emitter, area, message(pasteEnd(), 0))
-            },
-            userData = 3
-        )
-        const readingNative = $reading.IntoNative()
-        self.pasteFunction = pointerAddress(readingNative.Function)
-        self.pasteData = pointerAddress(readingNative.Data)
-        self.pasteDestroy = pointerAddress(readingNative.Destroy)
         const ticking = cCallback<extern c fn(*void, *void, *void) i32>(
             fn(widget *void, clock *void) i32 capture(emitter, area) {
                 discard widget
@@ -295,6 +280,37 @@ methods TerminalView {
         self.tickFunction = pointerAddress(tickingNative.Function)
         self.tickData = pointerAddress(tickingNative.Data)
         self.tickDestroy = pointerAddress(tickingNative.Destroy)
+    }
+
+    fn disconnect(self) void {
+        sinty.ForgetObjectData(self.native, "vt-sit-active")
+        if self.resizeHandler != 0 {
+            gobject.Disconnect(self.native, self.resizeHandler)
+        }
+        if self.commitHandler != 0 {
+            gobject.Disconnect(self.im, self.commitHandler)
+        }
+        if self.tickId != 0 {
+            sit.RemoveTickCallback(self.native, self.tickId)
+        }
+        const controllers = self.area.ObserveControllers()
+        while controllers.GetNItems() != 0 {
+            match controllers.GetObject(0) {
+                Some(controller): self.area.RemoveController(
+                    sit.EventControllerFrom(controller.Pointer(), false)
+                )
+                None: { break }
+            }
+        }
+        // SAFETY: null clears the callbacks before their frame slot is freed.
+        unsafe {
+            const draw = pointerFromAddress<
+            extern c fn(*void, *void, i32, i32, *void) void
+            >(0)
+            const destroy = pointerFromAddress<extern c fn(*void) void>(0)
+            drawingAreaSetDrawFunc(self.native, draw, nothing(), destroy)
+            drawingAreaSetDrawFunc(self.marker, draw, nothing(), destroy)
+        }
     }
 
     fn updateBlink(&self) void {

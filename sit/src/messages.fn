@@ -87,10 +87,10 @@ fn frameTick() u64 {
 fn post(emitter sinty.Emitter, area usize, code u64) void {
     // SAFETY: the drawing area lives while controllers emit.
     unsafe {
-        emitter.EmitWith(
-            code,
-            gobject.ObjectFrom(pointerFromAddress<*void>(area), false)
-        )
+        const pointer = pointerFromAddress<*void>(area)
+        if sinty.ObjectHas(pointer, "vt-sit-active") {
+            emitter.EmitWith(code, gobject.ObjectFrom(pointer, false))
+        }
     }
 }
 
