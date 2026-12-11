@@ -3,7 +3,6 @@ package vt.sit
 import linux
 import sinty
 import sit
-import sit.display
 import sit.glib
 import sit.gobject
 import std.bytes
