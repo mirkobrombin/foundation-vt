@@ -13,14 +13,19 @@ struct history {
     }
 
     fn Push(&self, source words, from u64, length u64, wrapped bool) void {
+        self.pushCells(source.address, source.count, from, length, wrapped)
+    }
+
+    // Keeps a row of the cells at an address that holds count of them.
+    fn pushCells(&self, address *u64, count u64, from u64, length u64, wrapped bool) void {
         if self.limit == 0 return
-        if from + length > source.count {
+        if from + length > count {
             panic("history push out of range")
         }
-        var cells = source.address
+        var cells = address
         // SAFETY: from + length was checked against the source above.
         unsafe {
-            cells = source.address + usize.From(from)
+            cells = address + usize.From(from)
         }
         const size = usedCells(cells, length)
         self.ensure(size + size / 4 + 4)

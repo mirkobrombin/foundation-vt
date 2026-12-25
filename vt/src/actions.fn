@@ -213,12 +213,12 @@ methods Terminal {
         }
         while left > 0 {
             if self.top == 0 && !self.alternate {
-                self.lines.Push(
-                    self.screen.cells,
-                    self.screen.Row(0),
-                    self.screen.columns,
-                    self.screen.Wrapped(0)
-                )
+                const cells = self.screen.cells.address
+                const count = self.screen.cells.count
+                const from = self.screen.Row(0)
+                const columns = self.screen.columns
+                const wrapped = self.screen.Wrapped(0)
+                self.lines.pushCells(cells, count, from, columns, wrapped)
                 self.scrolled += 1
             }
             if self.top == 0 && self.bottom == self.screen.rows - 1 {
